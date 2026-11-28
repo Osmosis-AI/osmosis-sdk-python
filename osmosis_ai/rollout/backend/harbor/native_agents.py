@@ -57,30 +57,36 @@ def _opensandbox_pi_output(command: str, output_path: str) -> str:
     # by the trajectory/usage readers even after the diagnostic budget is spent.
     # For reordered headers, also look for the type beyond the first field.
     capture = r"""
-        BEGIN { printf "%s", "" > dest }
+        BEGIN { diagnostic_bytes = 8*1024*1024; tail_bytes = 16*1024; printf "%s", "" > dest }
         {
             header = $0
             if (match($0, /^[[:space:]]*\{[[:space:]]*"type"[[:space:]]*:[[:space:]]*"[^"]*"/))
                 header = substr($0, RSTART, RLENGTH)
             canonical = (header ~ /"type"[[:space:]]*:[[:space:]]*"(session|model_change|message|message_end|tool_result_end)"/)
-            if (canonical || (!omitted && used + length($0) + 1 <= 8388608)) {
+            size = length($0) + 1
+            if (canonical || (!omitted && used + size <= diagnostic_bytes)) {
                 print > dest
                 fflush(dest)
-                if (!canonical) used += length($0) + 1
+                if (!canonical) used += size
             } else if (!omitted) {
                 print "[Additional Pi diagnostic output omitted]" > dest
                 fflush(dest)
                 omitted = 1
             }
-            print
+            if (size >= tail_bytes)
+                tail_text = substr($0, size - tail_bytes + 1) "\n"
+            else {
+                tail_text = tail_text $0 "\n"
+                if (length(tail_text) > tail_bytes)
+                    tail_text = substr(tail_text, length(tail_text) - tail_bytes + 1)
+            }
         }
+        END { printf "%s", tail_text }
     """
-    # tail drains the whole pipeline and preserves the final error diagnostics
-    # for Harbor. The original pipefail exit status still propagates.
+    # Drain the whole pipeline and return bounded error diagnostics to Harbor.
     return (
         command.removesuffix(tee)
         + f"| LC_ALL=C awk -v dest={shlex.quote(output_path)} {shlex.quote(capture)}"
-        + " | tail -c 16384"
     )
 
 
