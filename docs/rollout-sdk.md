@@ -144,7 +144,7 @@ Built-in sample sources keep their framework-native `RolloutSample.messages` for
 
 ### Optional live file previews
 
-Set `_OSMOSIS_ROLLOUT_PREVIEW_ROOT` on the rollout server to an absolute, dedicated directory outside canonical per-rollout directories, final artifact discovery, and Harbor trial directories. With the variable absent, no preview collectors or native wrappers run. The server atomically replaces `<root>/<rollout_id>/preview.json` with an ATIF document, at most 900 KiB including metadata. Rollout IDs used by this optional export must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,255}`; other IDs retain ordinary rollout behavior without previews. Symlinked roots and destinations are rejected.
+Live previews are off by default, including on managed servers with a configured preview directory. To enable them, set `OSMOSIS_ROLLOUT_LIVE_PREVIEWS=1` on the rollout server and set `_OSMOSIS_ROLLOUT_PREVIEW_ROOT` to an absolute, dedicated directory outside canonical per-rollout directories, final artifact discovery, and Harbor trial directories. The server atomically replaces `<root>/<rollout_id>/preview.json` with an ATIF document, at most 900 KiB including metadata. Rollout IDs used by this optional export must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,255}`. The server rejects symlinked roots and destinations.
 
 Harbor preview destinations are resolved internally from the active rollout context. Subclasses do not accept or forward preview paths through `build_trial_config`, `build_agent_config`, or `harness_agent_config`; these hooks retain their ordinary configuration arguments. Prewarm remains install-only and does not enable previews.
 

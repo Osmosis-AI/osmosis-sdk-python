@@ -33,6 +33,8 @@ _PREVIEW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
 
 
 def preview_root(rollout_id: str) -> Path | None:
+    if os.environ.get("OSMOSIS_ROLLOUT_LIVE_PREVIEWS") != "1":
+        return None
     configured = os.environ.get("_OSMOSIS_ROLLOUT_PREVIEW_ROOT")
     if not configured or not _PREVIEW_ID.fullmatch(rollout_id):
         return None

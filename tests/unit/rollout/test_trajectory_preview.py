@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from osmosis_ai.rollout.backend.base import ExecutionBackend
+from osmosis_ai.rollout.client import RolloutClient
 from osmosis_ai.rollout.context import (
     RolloutContext,
     RolloutProgress,
@@ -191,6 +192,7 @@ def test_snapshot_rejects_symlinks_oversize_and_invalid_root(tmp_path, monkeypat
         preview.write_snapshot(link, document())
     source.write_bytes(b" " * (preview.MAX_SOURCE_BYTES + 1))
     assert preview.read_snapshot(source) is None
+    monkeypatch.setenv("OSMOSIS_ROLLOUT_LIVE_PREVIEWS", "1")
     monkeypatch.setenv("_OSMOSIS_ROLLOUT_PREVIEW_ROOT", str(tmp_path))
     assert preview.preview_root("../escape") is None
     assert preview.preview_root("run:1") == tmp_path
@@ -489,6 +491,7 @@ async def test_server_publishes_live_then_registry_terminal(
 ):
     root = tmp_path / "live"
     archive = tmp_path / "archive"
+    monkeypatch.setenv("OSMOSIS_ROLLOUT_LIVE_PREVIEWS", "1")
     monkeypatch.setenv("_OSMOSIS_ROLLOUT_PREVIEW_ROOT", str(root))
     monkeypatch.setattr(preview, "PREVIEW_INTERVAL_SEC", 0.01)
     monkeypatch.setattr(
@@ -552,14 +555,18 @@ async def test_server_publishes_live_then_registry_terminal(
     assert not (archive / "r1" / "preview.json").exists()
 
 
-@pytest.mark.parametrize("opt_out", [False, True])
-async def test_server_without_opt_in_does_not_read_sources(
-    tmp_path, monkeypatch, opt_out
+@pytest.mark.parametrize("disabled_by", ["server_default", "missing_root", "workflow"])
+async def test_disabled_preview_preserves_final_trajectory_and_reward(
+    tmp_path, monkeypatch, disabled_by
 ):
-    if opt_out:
-        monkeypatch.setenv("_OSMOSIS_ROLLOUT_PREVIEW_ROOT", str(tmp_path / "live"))
+    if disabled_by == "server_default":
+        monkeypatch.delenv("OSMOSIS_ROLLOUT_LIVE_PREVIEWS", raising=False)
     else:
+        monkeypatch.setenv("OSMOSIS_ROLLOUT_LIVE_PREVIEWS", "1")
+    if disabled_by == "missing_root":
         monkeypatch.delenv("_OSMOSIS_ROLLOUT_PREVIEW_ROOT", raising=False)
+    else:
+        monkeypatch.setenv("_OSMOSIS_ROLLOUT_PREVIEW_ROOT", str(tmp_path / "live"))
     monkeypatch.setattr(
         "osmosis_ai.rollout.trajectory.save.default_artifact_root", lambda: tmp_path
     )
@@ -567,6 +574,11 @@ async def test_server_without_opt_in_does_not_read_sources(
     reads = []
 
     class Source(PreviewSource):
+        async def get_sample(self):
+            return RolloutSample(
+                messages=[{"role": "assistant", "content": "final answer"}], reward=0.75
+            )
+
         async def get_preview(self, max_messages):
             reads.append(max_messages)
             return await super().get_preview(max_messages)
@@ -574,14 +586,14 @@ async def test_server_without_opt_in_does_not_read_sources(
     class Backend(ExecutionBackend):
         async def execute(self, request):
             context = get_rollout_context()
-            if opt_out:
+            if disabled_by == "workflow":
                 context.preview_enabled = False
-            else:
-                assert context.preview_path is None
             context.set_sample_source(Source())
             await asyncio.sleep(0.03)
             return ExecutionOutcome(
-                workflow=ExecutionResult(status=RolloutStatus.SUCCESS)
+                workflow=ExecutionResult(
+                    status=RolloutStatus.SUCCESS, sample=await context.get_sample()
+                )
             )
 
     app = create_rollout_server(backend=Backend())
@@ -589,15 +601,11 @@ async def test_server_without_opt_in_does_not_read_sources(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="http://test"
         ) as http:
-            assert (
-                await http.post(
-                    "/rollout",
-                    json={
-                        "rollout_id": "r1",
-                        "initial_messages": [],
-                        "chat_completions_url": "https://model.example/v1",
-                    },
-                )
-            ).status_code == 202
+            client = RolloutClient(url="http://test", http_client=http)
+            result = await client.run_rollout([], "https://model.example/v1", "r1")
+    assert result.status is RolloutStatus.SUCCESS
+    assert result.sample.reward == 0.75
+    canonical = json.loads((tmp_path / "r1" / "trajectory.json").read_text())
+    assert canonical["steps"][0]["message"] == "final answer"
     assert reads == []
     assert not list(tmp_path.rglob("preview.json"))
