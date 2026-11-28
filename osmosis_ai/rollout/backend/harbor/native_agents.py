@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -42,6 +42,52 @@ _PREBAKED_OPENCODE_BIN_DIR = "/opt/osmosis-agent/bin"
 _MUSL_CHECK = "ldd --version 2>&1 | grep -qi musl || [ -f /etc/alpine-release ]"
 _OPENCODE_PATCHED = False
 _PI_PATCHED = False
+
+
+def _opensandbox_pi_output(command: str, output_path: str) -> str:
+    import shlex
+
+    # Harbor 0.20–0.24 mirrors the Pi transcript to both a file and foreground
+    # stdout. OpenSandbox buffers that stdout until exit and then downloads the
+    # entire file during cleanup, even for cancelled trials.
+    tee = f"| stdbuf -oL tee {shlex.quote(output_path)}"
+    if not command.endswith(tee) or "pi --print --mode json " not in command:
+        return command
+    # Pi emits compact JSON with its event type first. Preserve the events used
+    # by the trajectory/usage readers even after the diagnostic budget is spent.
+    # For reordered headers, also look for the type beyond the first field.
+    capture = r"""
+        BEGIN { printf "%s", "" > dest }
+        {
+            header = $0
+            if (match($0, /^[[:space:]]*\{[[:space:]]*"type"[[:space:]]*:[[:space:]]*"[^"]*"/))
+                header = substr($0, RSTART, RLENGTH)
+            canonical = (header ~ /"type"[[:space:]]*:[[:space:]]*"(session|model_change|message|message_end|tool_result_end)"/)
+            if (canonical || (!omitted && used + length($0) + 1 <= 8388608)) {
+                print > dest
+                fflush(dest)
+                if (!canonical) used += length($0) + 1
+            } else if (!omitted) {
+                print "[Additional Pi diagnostic output omitted]" > dest
+                fflush(dest)
+                omitted = 1
+            }
+            print
+        }
+    """
+    # tail drains the whole pipeline and preserves the final error diagnostics
+    # for Harbor. The original pipefail exit status still propagates.
+    return (
+        command.removesuffix(tee)
+        + f"| LC_ALL=C awk -v dest={shlex.quote(output_path)} {shlex.quote(capture)}"
+        + " | tail -c 16384"
+    )
+
+
+def _pi_event_lines(paths: Iterable[Path]) -> Iterator[str]:
+    for path in paths:
+        with path.open() as stream:
+            yield from stream
 
 
 def _convert_pi_events_to_trajectory(
@@ -310,9 +356,26 @@ def _ensure_pi_support() -> None:
     from types import SimpleNamespace
 
     from harbor.agents.installed.pi import Pi
+    from harbor.environments.opensandbox import OpenSandboxEnvironment
+    from harbor.models.trial.paths import EnvironmentPaths
     from harbor.utils.trajectory_utils import format_trajectory_json
 
     has_native_custom_models = hasattr(Pi, "_build_custom_models_json")
+    orig_exec_as_agent = Pi.exec_as_agent
+
+    async def exec_as_agent(
+        self: Any, environment: Any, command: str, *args: Any, **kwargs: Any
+    ) -> Any:
+        if isinstance(environment, OpenSandboxEnvironment):
+            directory = getattr(
+                self, "environment_logs_dir", EnvironmentPaths.agent_dir
+            )
+            command = _opensandbox_pi_output(
+                command, str(directory / self._OUTPUT_FILENAME)
+            )
+        return await orig_exec_as_agent(self, environment, command, *args, **kwargs)
+
+    Pi.exec_as_agent = exec_as_agent
     if not hasattr(Pi, "_upload_config_text"):
 
         async def _fallback_upload_config_text(
@@ -509,7 +572,6 @@ def _ensure_pi_support() -> None:
         if trajectory_path.is_file():
             return
         session_dir = self.logs_dir / "pi" / "sessions"
-        lines: list[str] = []
         try:
             session_files = (
                 sorted(
@@ -519,14 +581,16 @@ def _ensure_pi_support() -> None:
                 if session_dir.is_dir()
                 else []
             )
-            if session_files:
-                for sf in session_files:
-                    lines.extend(sf.read_text().splitlines())
-            elif (self.logs_dir / "pi.txt").is_file():
-                lines = (self.logs_dir / "pi.txt").read_text().splitlines()
+            if not session_files:
+                output_file = self.logs_dir / "pi.txt"
+                if not output_file.is_file():
+                    return
+                session_files = [output_file]
+            trajectory = _convert_pi_events_to_trajectory(
+                self, _pi_event_lines(session_files)
+            )
         except OSError:
             return
-        trajectory = _convert_pi_events_to_trajectory(self, lines)
         if trajectory is not None:
             with contextlib.suppress(OSError):
                 trajectory_path.write_text(

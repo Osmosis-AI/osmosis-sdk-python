@@ -1033,9 +1033,11 @@ class TestNativeAgents:
     async def test_pi_uses_session_endpoint_and_disables_compaction(
         self, template_task, tmp_path
     ):
-        from unittest.mock import AsyncMock
+        import subprocess
+        from unittest.mock import AsyncMock, MagicMock
 
         from harbor.agents.factory import AgentFactory
+        from harbor.environments.opensandbox import OpenSandboxEnvironment
         from harbor.models.agent.context import AgentContext
 
         backend = self.backend_for(
@@ -1066,12 +1068,15 @@ class TestNativeAgents:
             )
 
         agent._upload_config_text = record_upload
-        agent.exec_as_agent = AsyncMock()
+        sandbox = MagicMock(spec=OpenSandboxEnvironment)
+        sandbox.exec = AsyncMock(
+            return_value=SimpleNamespace(return_code=0, stdout="", stderr="")
+        )
         await agent.run(
             "Execute the required plan using real OpenCode subagents.\n\n"
             'Your first action must be native `task` calls with `subagent_type="general"`, '
             "one fresh child per plan step. Omit `task_id`; never reuse a child.",
-            object(),
+            sandbox,
             AgentContext(),
         )
 
@@ -1093,9 +1098,46 @@ class TestNativeAgents:
             agent_md = uploaded[f"/tmp/harbor-pi-agent/agents/{name}.md"]
             assert f"name: {name}\n" in agent_md
             assert "\nmodel:" not in agent_md
-        run_cmd = agent.exec_as_agent.await_args_list[-1].kwargs["command"]
+        run_cmd = sandbox.exec.await_args_list[-1].kwargs["command"]
         assert "real Pi subagents" in run_cmd
         assert 'native `subagent` tool calls with `agent="general"`' in run_cmd
+
+        # Exercise the pipeline emitted by this installed Harbor version. A noisy
+        # tool must not bury the last completed message or change Pi's exit code.
+        events = tmp_path / "events.jsonl"
+        progress = (
+            json.dumps(
+                {"type": "tool_execution_update", "partial": "x" * 8192}
+            ).encode()
+            + b"\n"
+        )
+        final_event = (
+            b'{"type":"message_end","message":{"role":"assistant","content":"done"}}\n'
+        )
+        with events.open("wb") as stream:
+            for _ in range(1100):
+                stream.write(progress)
+            stream.write(final_event + b"last failure detail\n")
+        (tmp_path / ".nvm").mkdir()
+        (tmp_path / ".nvm/nvm.sh").touch()
+        agent.logs_dir.mkdir(exist_ok=True)
+        completed = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'pi() { cat "$EVENTS"; return 7; }\n'
+                + run_cmd.replace("/logs/agent", str(agent.logs_dir)),
+            ],
+            env={**os.environ, "HOME": str(tmp_path), "EVENTS": str(events)},
+            capture_output=True,
+        )
+        assert completed.returncode == 7
+        assert len(completed.stdout) == 16384
+        assert completed.stdout.endswith(b"last failure detail\n")
+        transcript = (agent.logs_dir / "pi.txt").read_bytes()
+        assert len(transcript) < 8 * 1024 * 1024 + 256
+        assert b"Additional Pi diagnostic output omitted" in transcript
+        assert final_event in transcript
 
         session_dir = agent.logs_dir / "pi" / "sessions"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -2432,6 +2474,66 @@ class TestConfigValidation:
 
         assert trial.environment.kwargs == expected
         assert caller_config.kwargs == {}
+        if import_path:
+            assert trial.environment.import_path == import_path
+
+    async def test_opensandbox_downloads_stream_and_preserve_previous_file_on_cancel(
+        self, template_task, tmp_path
+    ):
+        from unittest.mock import AsyncMock
+
+        from harbor.models.trial.config import EnvironmentConfig
+        from harbor.utils.import_path import import_class
+
+        backend = self.backend_for(
+            template_task,
+            agent="oracle",
+            environment_config=EnvironmentConfig(type="opensandbox"),
+        )
+        trial = backend.build_trial_config(
+            template_task, request_for(), ContainerInput(rollout_id="r1")
+        )
+        cls = import_class(trial.environment.import_path)
+        sandbox = cls.__new__(cls)
+        partial = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def read(path):
+            async def chunks():
+                try:
+                    yield b"first"
+                    if path.endswith("retry"):
+                        partial.set()
+                        await asyncio.Event().wait()
+                    yield b"last"
+                finally:
+                    closed.set()
+
+            return chunks()
+
+        sandbox._sandbox = SimpleNamespace(
+            files=SimpleNamespace(
+                search=AsyncMock(
+                    return_value=[
+                        SimpleNamespace(path="/logs/agent/pi.txt", entry_type="file")
+                    ]
+                ),
+                read_bytes_stream=read,
+            )
+        )
+        target = tmp_path / "logs"
+        await sandbox.download_dir("/logs", target)
+        dest = target / "agent" / "pi.txt"
+        assert dest.read_bytes() == b"firstlast"
+        closed.clear()
+        download = asyncio.create_task(sandbox.download_file("/logs/retry", dest))
+        await partial.wait()
+        download.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await download
+        assert closed.is_set()
+        assert dest.read_bytes() == b"firstlast"
+        assert list(dest.parent.iterdir()) == [dest]
 
     def test_missing_harbor_model_falls_back_to_default(self, template_task):
         backend = self.backend_for(template_task, agent="terminus-2")

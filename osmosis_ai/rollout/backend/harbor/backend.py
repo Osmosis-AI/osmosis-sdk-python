@@ -399,6 +399,7 @@ class HarborBackend(ExecutionBackend):
             and self.environment_config.import_path is None
         ):
             apply_opensandbox_defaults(self.environment_config.kwargs)
+            self.environment_config.import_path = "osmosis_ai.rollout.backend.harbor.opensandbox:_StreamingOpenSandboxEnvironment"
         if patch_dockerfile_with_sdk and self.bundle is None:
             raise ValueError("patch_dockerfile_with_sdk requires a bundle")
         self.patch_dockerfile_requested: bool = bool(patch_dockerfile_with_sdk)

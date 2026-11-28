@@ -293,6 +293,8 @@ When moving an existing task or native agent configuration to Harbor 0.23:
 
 Native evidence follows the installed Harbor's ATIF schema: Terminus in Harbor 0.23 writes v1.8. The SDK retains that native evidence separately and generates its canonical trajectory using its own v1.7 model; tools that consume raw native files must support their writer's schema.
 
+On OpenSandbox, Pi writes its full native session files. Its auxiliary `pi.txt` transcript keeps the events used for trajectory reconstruction and token accounting, plus up to 8 MiB of other diagnostics. The foreground command returns the last 16 KiB of output for error reporting. Harbor downloads sandbox files to disk in chunks.
+
 #### Migrating from the pre-v0.3 Harbor backend
 
 v0.3 removed the original Harbor backend and gave its name to the implementation that had been called `HarborBackendV2`. The old one mounted the SDK and your source tree into the task environment and ran the workflow through an installed-agent adapter; `HarborBackend` builds a wheel from your project instead, so task images stay pure task environments.
