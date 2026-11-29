@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import tempfile
 from pathlib import Path
 
 from osmosis_ai.rollout.backend.harbor.trial import TRIAL_NAME_PREFIX
@@ -16,6 +17,36 @@ from osmosis_ai.rollout.utils.file_artifacts import (
 )
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+_SCRUB_CHUNK_BYTES = 256 * 1024
+
+
+def scrub_file_credential(path: Path, credential: bytes) -> None:
+    """Byte-replace a credential across chunk boundaries, preserving the inode."""
+    overlap = len(credential) - 1
+    with path.open("rb") as source:
+        carry = b""
+        while chunk := source.read(_SCRUB_CHUNK_BYTES):
+            data = carry + chunk
+            if credential in data:
+                break
+            carry = data[max(0, len(data) - overlap) :]
+        else:
+            return
+
+        source.seek(0)
+        carry = b""
+        with tempfile.TemporaryFile() as cleaned:
+            while chunk := source.read(_SCRUB_CHUNK_BYTES):
+                pieces = (carry + chunk).split(credential)
+                rest = pieces[-1]
+                cut = max(0, len(rest) - overlap)
+                pieces[-1], carry = rest[:cut], rest[cut:]
+                cleaned.write(b"[REDACTED]".join(pieces))
+            cleaned.write(carry)
+            cleaned.seek(0)
+            with path.open("wb") as target:
+                shutil.copyfileobj(cleaned, target, length=_SCRUB_CHUNK_BYTES)
 
 
 def relocate_trial_artifacts(

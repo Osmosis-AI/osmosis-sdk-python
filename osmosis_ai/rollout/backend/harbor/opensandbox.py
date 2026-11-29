@@ -2,12 +2,62 @@
 
 from __future__ import annotations
 
+import codecs
 import stat
 import tempfile
+from collections import deque
+from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
 from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from harbor.environments.opensandbox import OpenSandboxEnvironment
+
+_VERIFIER_DIR = PurePosixPath("/logs/verifier")
+_LOG_EDGE_BYTES = 4 * 1024 * 1024
+
+
+async def _write_verifier_log(chunks: AsyncIterator[bytes], output: BinaryIO) -> None:
+    """Keep both ends of large test logs before Harbor's whole-text scrub."""
+    head_left = _LOG_EDGE_BYTES
+    head_end = b""
+    tail: deque[bytes] = deque()
+    tail_bytes = total = 0
+    async for chunk in chunks:
+        total += len(chunk)
+        if head_left:
+            n = min(len(chunk), head_left)
+            output.write(chunk[:n])
+            head_end = (head_end + chunk[max(0, n - 4) : n])[-4:]
+            head_left -= n
+            chunk = chunk[n:]
+        if chunk:
+            chunk = chunk[-_LOG_EDGE_BYTES:]
+            tail.append(chunk)
+            tail_bytes += len(chunk)
+            while tail_bytes - len(tail[0]) >= _LOG_EDGE_BYTES:
+                tail_bytes -= len(tail.popleft())
+    omitted = total - 2 * _LOG_EDGE_BYTES
+    if omitted > 0:
+        # Keep valid UTF-8 logs decodable by Harbor's text credential scrub,
+        # even if either edge lands in the middle of a multibyte character.
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        decoder.decode(head_end)
+        pending = len(decoder.getstate()[0])
+        if pending:
+            output.seek(-pending, 1)
+        tail[0] = tail[0][tail_bytes - _LOG_EDGE_BYTES :]
+        dropped = 0
+        while dropped < 3 and tail and tail[0][0] & 0xC0 == 0x80:
+            piece = tail.popleft()[1:]
+            if piece:
+                tail.appendleft(piece)
+            dropped += 1
+        omitted += pending + dropped
+        output.write(
+            f"\n[osmosis: {omitted} bytes of verifier output omitted]\n".encode()
+        )
+    output.writelines(tail)
 
 
 class _StreamingOpenSandboxEnvironment(OpenSandboxEnvironment):
@@ -25,8 +75,15 @@ class _StreamingOpenSandboxEnvironment(OpenSandboxEnvironment):
             with partial.open("wb") as output:
                 chunks = await self._sandbox.files.read_bytes_stream(source_path)
                 async with aclosing(chunks):
-                    async for chunk in chunks:
-                        output.write(chunk)
+                    source = PurePosixPath(source_path)
+                    if source.parent == _VERIFIER_DIR and (
+                        source.suffix == ".log"
+                        or source.name in {"test-stdout.txt", "test-stderr.txt"}
+                    ):
+                        await _write_verifier_log(chunks, output)
+                    else:
+                        async for chunk in chunks:
+                            output.write(chunk)
             with suppress(FileNotFoundError):
                 mode = target.lstat().st_mode
                 if stat.S_ISREG(mode):

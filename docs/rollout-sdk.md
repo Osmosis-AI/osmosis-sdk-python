@@ -295,6 +295,8 @@ Native evidence follows the installed Harbor's ATIF schema: Terminus in Harbor 0
 
 On OpenSandbox, Pi writes its full native session files. Its auxiliary `pi.txt` transcript keeps the events used for trajectory reconstruction and token accounting, plus up to 8 MiB of other diagnostics. The foreground command returns the last 16 KiB of output for error reporting. Harbor downloads sandbox files to disk in chunks.
 
+For OpenSandbox verifier diagnostics, the SDK retains up to 4 MiB from each end of `/logs/verifier/*.log`, `test-stdout.txt`, and `test-stderr.txt`. Larger logs include a marker with the number of omitted bytes and preserve UTF-8 character boundaries. Reward files, structured reports, declared artifacts, and the agent's native trajectories are downloaded in full.
+
 #### Migrating from the pre-v0.3 Harbor backend
 
 v0.3 removed the original Harbor backend and gave its name to the implementation that had been called `HarborBackendV2`. The old one mounted the SDK and your source tree into the task environment and ran the workflow through an installed-agent adapter; `HarborBackend` builds a wheel from your project instead, so task images stay pure task environments.

@@ -2477,6 +2477,45 @@ class TestConfigValidation:
         if import_path:
             assert trial.environment.import_path == import_path
 
+    async def test_large_verifier_diagnostic_keeps_edges_and_structured_files_stay_complete(
+        self, tmp_path, monkeypatch
+    ):
+        from osmosis_ai.rollout.backend.harbor import opensandbox
+
+        monkeypatch.setattr(opensandbox, "_LOG_EDGE_BYTES", 4)
+        env = opensandbox._StreamingOpenSandboxEnvironment.__new__(
+            opensandbox._StreamingOpenSandboxEnvironment
+        )
+        remote = {
+            "/logs/verifier/test_output.log": (b"012", b"3456789", b"abcdef"),
+            "/logs/verifier/unicode.log": ("ab🙂middle🙂z".encode(),),
+            "/logs/verifier/test-stdout.txt": (b"12345", b"678"),
+            "/logs/verifier/test_results.json": (b'{"tests":', b"[1,2,3]}"),
+            "/logs/artifacts/output.log": (b"0123456789abcdef",),
+        }
+
+        async def read(path):
+            async def chunks():
+                for part in remote[path]:
+                    yield part
+
+            return chunks()
+
+        env._sandbox = SimpleNamespace(files=SimpleNamespace(read_bytes_stream=read))
+        for path, parts in remote.items():
+            output = tmp_path / Path(path).name
+            await env.download_file(path, output)
+            if path.endswith("test_output.log"):
+                assert output.read_bytes() == (
+                    b"0123\n[osmosis: 8 bytes of verifier output omitted]\ncdef"
+                )
+            elif path.endswith("unicode.log"):
+                assert output.read_text() == (
+                    "ab\n[osmosis: 14 bytes of verifier output omitted]\nz"
+                )
+            else:
+                assert output.read_bytes() == b"".join(parts)
+
     async def test_opensandbox_downloads_stream_and_preserve_previous_file_on_cancel(
         self, template_task, tmp_path
     ):
@@ -2599,19 +2638,19 @@ class TestArtifactLifecycle:
         protected.write_text(secret)
         (directory / "result.json").write_text('{"api_key": "' + secret + '"}')
         (backend.rollouts_dir / "r1").mkdir()
-        original_read = Path.read_bytes
+        original_open = Path.open
         original_remove = shutil.rmtree
 
-        def denied_read(path):
+        def denied_open(path, *args, **kwargs):
             if path == protected:
                 raise PermissionError("denied")
-            return original_read(path)
+            return original_open(path, *args, **kwargs)
 
         def denied_remove(path, *args, **kwargs):
             if Path(path) != directory:
                 return original_remove(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_bytes", denied_read)
+        monkeypatch.setattr(Path, "open", denied_open)
         monkeypatch.setattr(shutil, "rmtree", denied_remove)
         monkeypatch.setattr(backend, "_delete_unscrubbable", lambda path: False)
         pending = PendingTrial()
@@ -3117,6 +3156,24 @@ class TestCredentialScrubFailsClosed:
         text = (trial / "result.json").read_text()
         assert self.SECRET not in text
         assert "[REDACTED]" in text
+
+    def test_scrub_matches_bytes_replace_across_chunks_and_updates_hardlinks(
+        self, tmp_path, monkeypatch
+    ):
+        from osmosis_ai.rollout.backend.harbor import artifacts
+
+        monkeypatch.setattr(artifacts, "_SCRUB_CHUNK_BYTES", 7)
+        backend, trial = self.scrubber(tmp_path)
+        secret = "abababab"
+        data = b"xx" + secret.encode() * 2 + b"abz" + secret.encode() + b"aba"
+        path = trial / "test.log"
+        path.write_bytes(data)
+        link = tmp_path / "same-inode"
+        link.hardlink_to(path)
+
+        backend.scrub_trial_credentials("r1", secret)
+
+        assert link.read_bytes() == data.replace(secret.encode(), b"[REDACTED]")
 
     @requires_unprivileged_posix
     async def test_unscrubbable_trial_aborts_archiving(self, template_task, tmp_path):

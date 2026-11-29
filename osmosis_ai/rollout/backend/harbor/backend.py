@@ -64,6 +64,7 @@ from osmosis_ai.rollout.backend.harbor.artifacts import (
     merge_grader_artifacts,
     relocate_trial_artifacts,
     retain_trial_logs,
+    scrub_file_credential,
 )
 from osmosis_ai.rollout.backend.harbor.diagnostics import (
     agent_phase_failure,
@@ -867,15 +868,7 @@ class HarborBackend(ExecutionBackend):
                 try:
                     if path.is_symlink() or not path.is_file():
                         continue
-                    data = path.read_bytes()
-                except OSError:
-                    if not self._delete_unscrubbable(path):
-                        unremovable.append(path)
-                    continue
-                if needle not in data:
-                    continue
-                try:
-                    path.write_bytes(data.replace(needle, b"[REDACTED]"))
+                    scrub_file_credential(path, needle)
                 except OSError:
                     if not self._delete_unscrubbable(path):
                         unremovable.append(path)
