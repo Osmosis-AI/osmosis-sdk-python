@@ -101,8 +101,9 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     def clean(value: str) -> str:
         if api_key:
             value = value.replace(api_key, REDACTED)
-        for pattern, suffix in _REDACTIONS:
-            value = pattern.sub(r"\g<1>" + suffix, value)
+        value = _AUTH_TOKEN.sub(r"\g<1> [REDACTED]", value)
+        value = _ASSIGNMENT.sub(r"\g<1>[REDACTED]", value)
+        value = _URL_USERINFO.sub(r"\g<1>[REDACTED]@", value)
         return value
 
     def strings(value: Any) -> Any:
