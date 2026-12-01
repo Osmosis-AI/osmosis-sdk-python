@@ -40,23 +40,15 @@ _URL_USERINFO = re.compile(
     r"(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*://)(?=[^\s/@]+:[^\s/@])[^\s/@]+@",
     re.IGNORECASE,
 )
-# In order, keep capture group 1 and replace the rest of the match with the suffix.
+MAX_NATIVE_FILE_BYTES = MAX_EVIDENCE_FILE_BYTES
+NATIVE_SELECTION_POLICY = "harbor-native-logs-v1"
+
+# Each rule keeps capture group 1 and appends the given suffix.
 _REDACTION_RULES = (
     (_AUTH_TOKEN, " " + REDACTED),
     (_ASSIGNMENT, REDACTED),
     (_URL_USERINFO, REDACTED + "@"),
 )
-
-MAX_NATIVE_FILE_BYTES = MAX_EVIDENCE_FILE_BYTES
-NATIVE_SELECTION_POLICY = "harbor-native-logs-v1"
-
-
-def _redact_json_string(value: str, api_key: str | None) -> str:
-    if api_key:
-        value = value.replace(api_key, REDACTED)
-    for pattern, suffix in _REDACTION_RULES:
-        value = pattern.sub(r"\g<1>" + suffix, value)
-    return value
 
 
 def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
@@ -70,16 +62,18 @@ def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
 def _replace_log_matches(
     text: str, pattern: re.Pattern[str], suffix: str
 ) -> bytes | None:
+    """Return the redacted UTF-8 bytes, or None if the pattern has no matches."""
     output = io.BytesIO()
-    start = 0
+    previous_end = 0
     replacement = suffix.encode()
     for match in pattern.finditer(text):
-        _write_utf8(output, text, start, match.end(1))
+        # Copy through the prefix (e.g. "password="), then skip the secret.
+        _write_utf8(output, text, previous_end, match.end(1))
         output.write(replacement)
-        start = match.end()
-    if start == 0:
+        previous_end = match.end()
+    if previous_end == 0:
         return None
-    _write_utf8(output, text, start, len(text))
+    _write_utf8(output, text, previous_end, len(text))
     return output.getvalue()
 
 
@@ -106,6 +100,13 @@ def _application_state(name: str) -> str | None:
 def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
 
+    def clean(value: str) -> str:
+        if api_key:
+            value = value.replace(api_key, REDACTED)
+        for pattern, suffix in _REDACTION_RULES:
+            value = pattern.sub(r"\g<1>" + suffix, value)
+        return value
+
     def strings(value: Any) -> Any:
         if isinstance(value, dict):
             result = {}
@@ -115,25 +116,24 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
                 credential = sensitive_key(normalized) or normalized.endswith(
                     ("access_key", "access_key_id", "private_key")
                 )
-                result[_redact_json_string(key, api_key)] = (
-                    REDACTED if credential else strings(child)
-                )
+                result[clean(key)] = REDACTED if credential else strings(child)
             return result
         if isinstance(value, list):
             return [strings(child) for child in value]
-        return _redact_json_string(value, api_key) if isinstance(value, str) else value
+        return clean(value) if isinstance(value, str) else value
 
     try:
         value = json.loads(text)
     except ValueError:
-        pass  # Release the JSONDecodeError and its reference to the original text.
+        pass  # Redact below. The active JSONDecodeError holds the whole transcript.
     else:
-        return (
+        text = (
             json.dumps(
                 strings(redact_secrets(value, api_key)), ensure_ascii=True, indent=2
             )
             + "\n"
-        ).encode()
+        )
+        return text.encode()
 
     # Search the entire Unicode string to preserve cross-line matches and Unicode
     # case folding. Build replacements in UTF-8 so re.sub cannot collect many
