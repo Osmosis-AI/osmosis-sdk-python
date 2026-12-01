@@ -127,11 +127,10 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
                 redacted = updated
         return redacted
 
-    def clean_json_string(value: str) -> str:
-        updated = clean(value)
-        return value if updated is None else updated.decode(errors="surrogatepass")
-
     def strings(value: Any) -> Any:
+        if isinstance(value, str):
+            updated = clean(value)
+            return value if updated is None else updated.decode(errors="surrogatepass")
         if isinstance(value, dict):
             result = {}
             for key, child in value.items():
@@ -140,13 +139,11 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
                 credential = sensitive_key(normalized) or normalized.endswith(
                     ("access_key", "access_key_id", "private_key")
                 )
-                result[clean_json_string(key)] = (
-                    REDACTED if credential else strings(child)
-                )
+                result[strings(key)] = REDACTED if credential else strings(child)
             return result
         if isinstance(value, list):
             return [strings(child) for child in value]
-        return clean_json_string(value) if isinstance(value, str) else value
+        return value
 
     text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
     try:
