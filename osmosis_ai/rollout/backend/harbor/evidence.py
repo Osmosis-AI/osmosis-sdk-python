@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -42,6 +43,41 @@ _URL_USERINFO = re.compile(
 MAX_NATIVE_FILE_BYTES = MAX_EVIDENCE_FILE_BYTES
 NATIVE_SELECTION_POLICY = "harbor-native-logs-v1"
 
+# Each rule keeps capture group 1 and appends the given suffix.
+_REDACTION_RULES = (
+    (_AUTH_TOKEN, " " + REDACTED),
+    (_ASSIGNMENT, REDACTED),
+    (_URL_USERINFO, REDACTED + "@"),
+)
+
+
+def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
+    # A single non-BMP character can widen a whole str to four bytes per character.
+    # Keep the slices small even when matches are megabytes apart.
+    step = 64 * 1024
+    for offset in range(start, end, step):
+        chunk = text[offset : min(offset + step, end)]
+        # Preserve escaped lone surrogates in JSON strings until json.dumps.
+        output.write(chunk.encode(errors="surrogatepass"))
+
+
+def _replace_log_matches(
+    text: str, pattern: re.Pattern[str], suffix: str
+) -> bytes | None:
+    """Return the redacted bytes, or None if the pattern has no matches."""
+    output = io.BytesIO()
+    previous_end = 0
+    replacement = suffix.encode()
+    for match in pattern.finditer(text):
+        # Copy through the prefix (e.g. "password="), then skip the secret.
+        _write_utf8(output, text, previous_end, match.end(1))
+        output.write(replacement)
+        previous_end = match.end()
+    if previous_end == 0:
+        return None
+    _write_utf8(output, text, previous_end, len(text))
+    return output.getvalue()
+
 
 def _application_state(name: str) -> str | None:
     """Recognize application storage, without excluding its sibling text logs."""
@@ -64,16 +100,37 @@ def _application_state(name: str) -> str | None:
 
 
 def sanitized_text(data: bytes, api_key: str | None) -> bytes:
-    text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
-
-    def clean(value: str) -> str:
+    def clean(source: str | bytes) -> bytes | None:
+        """Return redacted bytes, or None when the original can be reused."""
+        redacted = None
         if api_key:
-            value = value.replace(api_key, REDACTED)
-        value = _AUTH_TOKEN.sub(lambda match: match[1] + " " + REDACTED, value)
-        value = _ASSIGNMENT.sub(lambda match: match[1] + REDACTED, value)
-        return _URL_USERINFO.sub(r"\1[REDACTED]@", value)
+            if isinstance(source, bytes):
+                key = api_key.encode(errors="surrogatepass")
+                if key in source:
+                    redacted = source.replace(key, REDACTED.encode())
+            elif api_key in source:
+                redacted = source.replace(api_key, REDACTED).encode(
+                    errors="surrogatepass"
+                )
+            if redacted is not None:
+                source = redacted
+
+        # Keep each replacement in bytes until the next regex needs Unicode text.
+        for pattern, suffix in _REDACTION_RULES:
+            if isinstance(source, bytes):
+                if pattern is _URL_USERINFO and b"://" not in source:
+                    continue
+                source = source.decode(errors="surrogatepass")
+            updated = _replace_log_matches(source, pattern, suffix)
+            if updated is not None:
+                source = updated
+                redacted = updated
+        return redacted
 
     def strings(value: Any) -> Any:
+        if isinstance(value, str):
+            updated = clean(value)
+            return value if updated is None else updated.decode(errors="surrogatepass")
         if isinstance(value, dict):
             result = {}
             for key, child in value.items():
@@ -82,24 +139,25 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
                 credential = sensitive_key(normalized) or normalized.endswith(
                     ("access_key", "access_key_id", "private_key")
                 )
-                result[clean(key)] = REDACTED if credential else strings(child)
+                result[strings(key)] = REDACTED if credential else strings(child)
             return result
         if isinstance(value, list):
             return [strings(child) for child in value]
-        return clean(value) if isinstance(value, str) else value
+        return value
 
+    text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
     try:
         value = json.loads(text)
     except ValueError:
-        text = clean(text)
+        del text  # The exception releases its reference when we leave this handler.
     else:
-        text = (
-            json.dumps(
-                strings(redact_secrets(value, api_key)), ensure_ascii=True, indent=2
-            )
-            + "\n"
-        )
-    return text.encode()
+        del text  # The parsed value now holds the document contents.
+        value = redact_secrets(value, api_key)
+        value = strings(value)
+        return (json.dumps(value, ensure_ascii=True, indent=2) + "\n").encode()
+
+    updated = clean(data)
+    return data if updated is None else updated
 
 
 def retain_trial_evidence(

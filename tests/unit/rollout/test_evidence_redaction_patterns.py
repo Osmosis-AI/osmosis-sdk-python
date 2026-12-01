@@ -6,6 +6,11 @@ import json
 import random
 import re
 import signal
+import tracemalloc
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+
+import pytest
 
 from osmosis_ai.rollout.backend.harbor import evidence
 
@@ -156,3 +161,37 @@ def test_sanitizing_redacted_text_again_changes_nothing():
         "export PASSWORD=[REDACTED] x-api-key: [REDACTED] token=[REDACTED] "
         "Bearer [REDACTED] http://[REDACTED]@h [REDACTED]"
     )
+
+
+def test_json_redaction_preserves_escaped_surrogates_in_keys_and_values():
+    data = rb'{"\ud800 Bearer abc": "\udfff password=abc"}'
+    assert evidence.sanitized_text(data, None) == (
+        b'{\n  "\\ud800 Bearer [REDACTED]": "\\udfff password=[REDACTED]"\n}\n'
+    )
+
+
+def _measure_redaction_allocations(log: bytes) -> tuple[bytes, int]:
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    initial, _ = tracemalloc.get_traced_memory()
+    result = evidence.sanitized_text(log, None)
+    _, peak = tracemalloc.get_traced_memory()
+    return result, peak - initial
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["plain-text", "json-field"])
+def test_large_unicode_log_redaction_limits_peak_allocations(as_json):
+    # Sparse wide characters and widely spaced matches reproduce a Pi transcript.
+    prefix = ("step. " * 13_000 + "🌱 ").encode()
+    log = b"Bearer abc\n" + (prefix + b"password\n=\n'private value'\n") * 24
+    expected = b"Bearer [REDACTED]\n" + (prefix + b"password\n=\n[REDACTED]\n") * 24
+    if as_json:
+        log = json.dumps({"log": log.decode()}, ensure_ascii=False).encode()
+        expected = (json.dumps({"log": expected.decode()}, indent=2) + "\n").encode()
+    # Measure in a fresh interpreter so the caller keeps its own tracing history.
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        result, peak = pool.submit(_measure_redaction_allocations, log).result()
+
+    assert result == expected
+    # Parsing JSON also materializes the decoded field alongside the document.
+    assert peak < (12 if as_json else 8) * len(log)
