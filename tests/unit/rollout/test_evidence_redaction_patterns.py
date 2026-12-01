@@ -7,6 +7,8 @@ import random
 import re
 import signal
 import tracemalloc
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 
 from osmosis_ai.rollout.backend.harbor import evidence
 
@@ -159,23 +161,24 @@ def test_sanitizing_redacted_text_again_changes_nothing():
     )
 
 
+def _measure_redaction_allocations(log: bytes) -> tuple[bytes, int]:
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    initial, _ = tracemalloc.get_traced_memory()
+    result = evidence.sanitized_text(log, None)
+    _, peak = tracemalloc.get_traced_memory()
+    return result, peak - initial
+
+
 def test_large_unicode_log_redaction_limits_peak_allocations():
     # Sparse wide characters and widely spaced matches reproduce a Pi transcript.
     prefix = ("step. " * 13_000 + "🌱 ").encode()
     log = (prefix + b"password\n=\n'private value'\n") * 24
     expected = (prefix + b"password\n=\n[REDACTED]\n") * 24
-    already_tracing = tracemalloc.is_tracing()
-    if not already_tracing:
-        tracemalloc.start()
-    try:
-        tracemalloc.reset_peak()
-        initial, _ = tracemalloc.get_traced_memory()
-        result = evidence.sanitized_text(log, None)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        if not already_tracing:
-            tracemalloc.stop()
+    # Measure in a fresh interpreter so the caller keeps its own tracing history.
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        result, peak = pool.submit(_measure_redaction_allocations, log).result()
 
     assert result == expected
     # Allow room for a decoded source and UTF-8 output, including allocator overhead.
-    assert peak - initial < 8 * len(log)
+    assert peak < 8 * len(log)
