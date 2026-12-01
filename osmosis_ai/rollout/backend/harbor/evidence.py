@@ -56,13 +56,15 @@ def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
     # Keep the slices small even when matches are megabytes apart.
     step = 64 * 1024
     for offset in range(start, end, step):
-        output.write(text[offset : min(offset + step, end)].encode())
+        chunk = text[offset : min(offset + step, end)]
+        # Preserve escaped lone surrogates in JSON strings until json.dumps.
+        output.write(chunk.encode(errors="surrogatepass"))
 
 
 def _replace_log_matches(
     text: str, pattern: re.Pattern[str], suffix: str
 ) -> bytes | None:
-    """Return the redacted UTF-8 bytes, or None if the pattern has no matches."""
+    """Return the redacted bytes, or None if the pattern has no matches."""
     output = io.BytesIO()
     previous_end = 0
     replacement = suffix.encode()
@@ -104,7 +106,11 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
         if api_key:
             value = value.replace(api_key, REDACTED)
         for pattern, suffix in _REDACTION_RULES:
-            value = pattern.sub(r"\g<1>" + suffix, value)
+            updated = _replace_log_matches(value, pattern, suffix)
+            if updated is not None:
+                # Drop the previous Unicode string before decoding the next one.
+                del value
+                value = updated.decode(errors="surrogatepass")
         return value
 
     def strings(value: Any) -> Any:
@@ -125,15 +131,12 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     try:
         value = json.loads(text)
     except ValueError:
-        pass  # Redact below. The active JSONDecodeError holds the whole transcript.
+        pass  # Release the exception's reference so the original transcript can be freed.
     else:
-        text = (
-            json.dumps(
-                strings(redact_secrets(value, api_key)), ensure_ascii=True, indent=2
-            )
-            + "\n"
-        )
-        return text.encode()
+        del text  # The parsed value now holds the document contents.
+        value = redact_secrets(value, api_key)
+        value = strings(value)
+        return (json.dumps(value, ensure_ascii=True, indent=2) + "\n").encode()
 
     # Search the entire Unicode string to preserve cross-line matches and Unicode
     # case folding. Build replacements in UTF-8 so re.sub cannot collect many
