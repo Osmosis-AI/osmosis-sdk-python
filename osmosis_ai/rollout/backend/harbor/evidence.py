@@ -100,18 +100,36 @@ def _application_state(name: str) -> str | None:
 
 
 def sanitized_text(data: bytes, api_key: str | None) -> bytes:
-    text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
-
-    def clean(value: str) -> str:
+    def clean(source: str | bytes) -> bytes | None:
+        """Return redacted bytes, or None when the original can be reused."""
+        redacted = None
         if api_key:
-            value = value.replace(api_key, REDACTED)
+            if isinstance(source, bytes):
+                key = api_key.encode(errors="surrogatepass")
+                if key in source:
+                    redacted = source.replace(key, REDACTED.encode())
+            elif api_key in source:
+                redacted = source.replace(api_key, REDACTED).encode(
+                    errors="surrogatepass"
+                )
+            if redacted is not None:
+                source = redacted
+
+        # Keep each replacement in bytes until the next regex needs Unicode text.
         for pattern, suffix in _REDACTION_RULES:
-            updated = _replace_log_matches(value, pattern, suffix)
+            if isinstance(source, bytes):
+                if pattern is _URL_USERINFO and b"://" not in source:
+                    continue
+                source = source.decode(errors="surrogatepass")
+            updated = _replace_log_matches(source, pattern, suffix)
             if updated is not None:
-                # Drop the previous Unicode string before decoding the next one.
-                del value
-                value = updated.decode(errors="surrogatepass")
-        return value
+                source = updated
+                redacted = updated
+        return redacted
+
+    def clean_json_string(value: str) -> str:
+        updated = clean(value)
+        return value if updated is None else updated.decode(errors="surrogatepass")
 
     def strings(value: Any) -> Any:
         if isinstance(value, dict):
@@ -122,40 +140,27 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
                 credential = sensitive_key(normalized) or normalized.endswith(
                     ("access_key", "access_key_id", "private_key")
                 )
-                result[clean(key)] = REDACTED if credential else strings(child)
+                result[clean_json_string(key)] = (
+                    REDACTED if credential else strings(child)
+                )
             return result
         if isinstance(value, list):
             return [strings(child) for child in value]
-        return clean(value) if isinstance(value, str) else value
+        return clean_json_string(value) if isinstance(value, str) else value
 
+    text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
     try:
         value = json.loads(text)
     except ValueError:
-        pass  # Release the exception's reference so the original transcript can be freed.
+        del text  # The exception releases its reference when we leave this handler.
     else:
         del text  # The parsed value now holds the document contents.
         value = redact_secrets(value, api_key)
         value = strings(value)
         return (json.dumps(value, ensure_ascii=True, indent=2) + "\n").encode()
 
-    # Search the entire Unicode string to preserve cross-line matches and Unicode
-    # case folding. Build replacements in UTF-8 so re.sub cannot collect many
-    # wide slices and join them into another whole-transcript Unicode string.
-    if api_key and api_key in text:
-        data = data.replace(api_key.encode(), REDACTED.encode())
-        text = None
-
-    for pattern, suffix in _REDACTION_RULES:
-        if pattern is _URL_USERINFO and b"://" not in data:
-            continue
-        if text is None:
-            text = data.decode()
-        updated = _replace_log_matches(text, pattern, suffix)
-        if updated is not None:
-            data = updated
-            text = None
-
-    return data
+    updated = clean(data)
+    return data if updated is None else updated
 
 
 def retain_trial_evidence(
