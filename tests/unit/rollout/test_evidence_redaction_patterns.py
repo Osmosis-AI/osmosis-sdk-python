@@ -6,6 +6,7 @@ import json
 import random
 import re
 import signal
+import tracemalloc
 
 from osmosis_ai.rollout.backend.harbor import evidence
 
@@ -156,3 +157,25 @@ def test_sanitizing_redacted_text_again_changes_nothing():
         "export PASSWORD=[REDACTED] x-api-key: [REDACTED] token=[REDACTED] "
         "Bearer [REDACTED] http://[REDACTED]@h [REDACTED]"
     )
+
+
+def test_large_unicode_log_redaction_limits_peak_allocations():
+    # Sparse wide characters and widely spaced matches reproduce a Pi transcript.
+    prefix = ("step. " * 13_000 + "🌱 ").encode()
+    log = (prefix + b"password\n=\n'private value'\n") * 24
+    expected = (prefix + b"password\n=\n[REDACTED]\n") * 24
+    already_tracing = tracemalloc.is_tracing()
+    if not already_tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        initial, _ = tracemalloc.get_traced_memory()
+        result = evidence.sanitized_text(log, None)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not already_tracing:
+            tracemalloc.stop()
+
+    assert result == expected
+    # Allow room for a decoded source and UTF-8 output, including allocator overhead.
+    assert peak - initial < 8 * len(log)

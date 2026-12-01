@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -42,6 +43,37 @@ _URL_USERINFO = re.compile(
 MAX_NATIVE_FILE_BYTES = MAX_EVIDENCE_FILE_BYTES
 NATIVE_SELECTION_POLICY = "harbor-native-logs-v1"
 
+# All three patterns preserve capture group 1 and replace the rest of the match.
+_REDACTIONS = (
+    (_AUTH_TOKEN, " " + REDACTED),
+    (_ASSIGNMENT, REDACTED),
+    (_URL_USERINFO, REDACTED + "@"),
+)
+
+
+def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
+    # A single non-BMP character can widen a whole str to four bytes per character.
+    # Keep the slices small even when matches are megabytes apart.
+    step = 64 * 1024
+    for offset in range(start, end, step):
+        output.write(text[offset : min(offset + step, end)].encode())
+
+
+def _replace_log_matches(
+    text: str, pattern: re.Pattern[str], suffix: str
+) -> bytes | None:
+    output = io.BytesIO()
+    start = 0
+    replacement = suffix.encode()
+    for match in pattern.finditer(text):
+        _write_utf8(output, text, start, match.end(1))
+        output.write(replacement)
+        start = match.end()
+    if start == 0:
+        return None
+    _write_utf8(output, text, start, len(text))
+    return output.getvalue()
+
 
 def _application_state(name: str) -> str | None:
     """Recognize application storage, without excluding its sibling text logs."""
@@ -69,9 +101,9 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     def clean(value: str) -> str:
         if api_key:
             value = value.replace(api_key, REDACTED)
-        value = _AUTH_TOKEN.sub(lambda match: match[1] + " " + REDACTED, value)
-        value = _ASSIGNMENT.sub(lambda match: match[1] + REDACTED, value)
-        return _URL_USERINFO.sub(r"\1[REDACTED]@", value)
+        for pattern, suffix in _REDACTIONS:
+            value = pattern.sub(r"\g<1>" + suffix, value)
+        return value
 
     def strings(value: Any) -> Any:
         if isinstance(value, dict):
@@ -91,15 +123,31 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     try:
         value = json.loads(text)
     except ValueError:
-        text = clean(text)
+        pass  # Release the JSONDecodeError and its reference to the original text.
     else:
-        text = (
+        return (
             json.dumps(
                 strings(redact_secrets(value, api_key)), ensure_ascii=True, indent=2
             )
             + "\n"
-        )
-    return text.encode()
+        ).encode()
+
+    # Search the entire Unicode string to preserve cross-line matches and Unicode
+    # case folding. Build replacements in UTF-8 so re.sub cannot collect many
+    # wide slices and join them into another whole-transcript Unicode string.
+    if api_key and api_key in text:
+        data = data.replace(api_key.encode(), REDACTED.encode())
+        text = None
+    for pattern, suffix in _REDACTIONS:
+        if pattern is _URL_USERINFO and b"://" not in data:
+            continue
+        if text is None:
+            text = data.decode()
+        updated = _replace_log_matches(text, pattern, suffix)
+        if updated is not None:
+            data = updated
+            text = None
+    return data
 
 
 def retain_trial_evidence(
