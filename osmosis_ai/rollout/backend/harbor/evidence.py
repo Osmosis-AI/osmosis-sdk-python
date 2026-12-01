@@ -8,7 +8,6 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -41,15 +40,23 @@ _URL_USERINFO = re.compile(
     r"(?<![a-z0-9+.-])([0-9+.-]*[a-z][a-z0-9+.-]*://)(?=[^\s/@]+:[^\s/@])[^\s/@]+@",
     re.IGNORECASE,
 )
+# In order, keep capture group 1 and replace the rest of the match with the suffix.
+_REDACTION_RULES = (
+    (_AUTH_TOKEN, " " + REDACTED),
+    (_ASSIGNMENT, REDACTED),
+    (_URL_USERINFO, REDACTED + "@"),
+)
+
 MAX_NATIVE_FILE_BYTES = MAX_EVIDENCE_FILE_BYTES
 NATIVE_SELECTION_POLICY = "harbor-native-logs-v1"
 
 
-def _redact_patterns(replace: Callable[[re.Pattern[str], str], None]) -> None:
-    """Apply the rules in order. Each keeps group 1 and appends the given suffix."""
-    replace(_AUTH_TOKEN, " " + REDACTED)
-    replace(_ASSIGNMENT, REDACTED)
-    replace(_URL_USERINFO, REDACTED + "@")
+def _redact_json_string(value: str, api_key: str | None) -> str:
+    if api_key:
+        value = value.replace(api_key, REDACTED)
+    for pattern, suffix in _REDACTION_RULES:
+        value = pattern.sub(r"\g<1>" + suffix, value)
+    return value
 
 
 def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
@@ -99,17 +106,6 @@ def _application_state(name: str) -> str | None:
 def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     text = data.decode("utf-8")  # Binary files cannot be safely inspected as logs.
 
-    def clean(value: str) -> str:
-        if api_key:
-            value = value.replace(api_key, REDACTED)
-
-        def replace(pattern: re.Pattern[str], suffix: str) -> None:
-            nonlocal value
-            value = pattern.sub(r"\g<1>" + suffix, value)
-
-        _redact_patterns(replace)
-        return value
-
     def strings(value: Any) -> Any:
         if isinstance(value, dict):
             result = {}
@@ -119,11 +115,13 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
                 credential = sensitive_key(normalized) or normalized.endswith(
                     ("access_key", "access_key_id", "private_key")
                 )
-                result[clean(key)] = REDACTED if credential else strings(child)
+                result[_redact_json_string(key, api_key)] = (
+                    REDACTED if credential else strings(child)
+                )
             return result
         if isinstance(value, list):
             return [strings(child) for child in value]
-        return clean(value) if isinstance(value, str) else value
+        return _redact_json_string(value, api_key) if isinstance(value, str) else value
 
     try:
         value = json.loads(text)
@@ -144,10 +142,9 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
         data = data.replace(api_key.encode(), REDACTED.encode())
         text = None
 
-    def replace_log(pattern: re.Pattern[str], suffix: str) -> None:
-        nonlocal data, text
+    for pattern, suffix in _REDACTION_RULES:
         if pattern is _URL_USERINFO and b"://" not in data:
-            return
+            continue
         if text is None:
             text = data.decode()
         updated = _replace_log_matches(text, pattern, suffix)
@@ -155,7 +152,6 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
             data = updated
             text = None
 
-    _redact_patterns(replace_log)
     return data
 
 
