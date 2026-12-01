@@ -8,6 +8,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,12 +44,12 @@ _URL_USERINFO = re.compile(
 MAX_NATIVE_FILE_BYTES = MAX_EVIDENCE_FILE_BYTES
 NATIVE_SELECTION_POLICY = "harbor-native-logs-v1"
 
-# All three patterns preserve capture group 1 and replace the rest of the match.
-_REDACTIONS = (
-    (_AUTH_TOKEN, " " + REDACTED),
-    (_ASSIGNMENT, REDACTED),
-    (_URL_USERINFO, REDACTED + "@"),
-)
+
+def _redact_patterns(replace: Callable[[re.Pattern[str], str], None]) -> None:
+    """Apply the rules in order. Each keeps group 1 and appends the given suffix."""
+    replace(_AUTH_TOKEN, " " + REDACTED)
+    replace(_ASSIGNMENT, REDACTED)
+    replace(_URL_USERINFO, REDACTED + "@")
 
 
 def _write_utf8(output: io.BytesIO, text: str, start: int, end: int) -> None:
@@ -101,9 +102,12 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     def clean(value: str) -> str:
         if api_key:
             value = value.replace(api_key, REDACTED)
-        value = _AUTH_TOKEN.sub(r"\g<1> [REDACTED]", value)
-        value = _ASSIGNMENT.sub(r"\g<1>[REDACTED]", value)
-        value = _URL_USERINFO.sub(r"\g<1>[REDACTED]@", value)
+
+        def replace(pattern: re.Pattern[str], suffix: str) -> None:
+            nonlocal value
+            value = pattern.sub(r"\g<1>" + suffix, value)
+
+        _redact_patterns(replace)
         return value
 
     def strings(value: Any) -> Any:
@@ -139,15 +143,19 @@ def sanitized_text(data: bytes, api_key: str | None) -> bytes:
     if api_key and api_key in text:
         data = data.replace(api_key.encode(), REDACTED.encode())
         text = None
-    for pattern, suffix in _REDACTIONS:
+
+    def replace_log(pattern: re.Pattern[str], suffix: str) -> None:
+        nonlocal data, text
         if pattern is _URL_USERINFO and b"://" not in data:
-            continue
+            return
         if text is None:
             text = data.decode()
         updated = _replace_log_matches(text, pattern, suffix)
         if updated is not None:
             data = updated
             text = None
+
+    _redact_patterns(replace_log)
     return data
 
 
