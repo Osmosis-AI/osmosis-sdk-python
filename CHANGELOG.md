@@ -2,6 +2,21 @@
 
 This file records changes to `osmosis-ai`. For earlier versions, see [GitHub Releases](https://github.com/Osmosis-AI/osmosis-sdk-python/releases).
 
+## 0.3.14rc1 - 2026-12-01
+
+### Changed
+
+- The `harbor` extra now supports Harbor `>=0.20.0,<0.28` and requires `daytona<1` to avoid startup failures in Daytona-backed rollouts ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498), [#494](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/494)).
+
+### Fixed
+
+- Keep Harbor task phases configured with `no-network` offline when inference hosts are configured ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498)).
+- Include Pi subagent token usage and cost in both native and fallback rollout trajectories ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498)).
+- Reduce peak memory when redacting large Harbor logs and scrubbing retained trial files before archiving ([#496](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/496), [#497](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/497)).
+- Require `opentelemetry-api>=1.45.2` in the `server`, `strands`, and `harbor` extras to prevent excessive CPU use when parsing untrusted `traceparent` headers ([#493](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/493)).
+
+[Full changelog](https://github.com/Osmosis-AI/osmosis-sdk-python/compare/v0.3.13...v0.3.14rc1)
+
 ## 0.3.13 - 2026-11-17
 
 ### Added
