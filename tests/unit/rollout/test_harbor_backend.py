@@ -6,8 +6,10 @@ import logging
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+import tracemalloc
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2497,19 +2499,19 @@ class TestArtifactLifecycle:
         protected.write_text(secret)
         (directory / "result.json").write_text('{"api_key": "' + secret + '"}')
         (backend.rollouts_dir / "r1").mkdir()
-        original_read = Path.read_bytes
+        original_open = Path.open
         original_remove = shutil.rmtree
 
-        def denied_read(path):
+        def denied_read(path, mode="r", *args, **kwargs):
             if path == protected:
                 raise PermissionError("denied")
-            return original_read(path)
+            return original_open(path, mode, *args, **kwargs)
 
         def denied_remove(path, *args, **kwargs):
             if Path(path) != directory:
                 return original_remove(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_bytes", denied_read)
+        monkeypatch.setattr(Path, "open", denied_read)
         monkeypatch.setattr(shutil, "rmtree", denied_remove)
         monkeypatch.setattr(backend, "_delete_unscrubbable", lambda path: False)
         pending = PendingTrial()
@@ -2934,6 +2936,15 @@ requires_unprivileged_posix = pytest.mark.skipif(
 )
 
 
+def _measure_scrub_allocations(backend: HarborBackend, key: str) -> int:
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    before, _ = tracemalloc.get_traced_memory()
+    backend.scrub_trial_credentials("r1", key)
+    _, peak = tracemalloc.get_traced_memory()
+    return peak - before
+
+
 class TestCredentialScrubFailsClosed:
     SECRET = "rk-controller-secret-abc123XYZ"
 
@@ -3015,6 +3026,38 @@ class TestCredentialScrubFailsClosed:
         text = (trial / "result.json").read_text()
         assert self.SECRET not in text
         assert "[REDACTED]" in text
+
+    @pytest.mark.parametrize("key", ["abababab", "repeated-controller-key"])
+    def test_large_binary_trial_logs_are_scrubbed_with_bounded_memory(
+        self, tmp_path, key
+    ):
+        backend, trial = self.scrubber(tmp_path)
+        needle = key.encode()
+        log = trial / "pi.txt"
+        # Split the first key across a read boundary, then exercise adjacent
+        # keys, an unmatched prefix, and a second match near EOF.
+        data = (
+            b"\xff" * (64 * 1024 - 3)
+            + needle * 2
+            + b"\x00" * (8 * 1024**2)
+            + needle
+            + needle[:-1]
+        )
+        log.write_bytes(data)
+        clean = trial / "clean.log"
+        clean.write_bytes(b"\x00" * (8 * 1024**2) + needle[:-1])
+        os.utime(clean, ns=(1_000_000_000, 1_000_000_000))
+        clean_mtime = clean.stat().st_mtime_ns
+
+        # Measure in a fresh interpreter to preserve the caller's tracing history.
+        with ProcessPoolExecutor(
+            max_workers=1, mp_context=get_context("spawn")
+        ) as pool:
+            peak = pool.submit(_measure_scrub_allocations, backend, key).result()
+
+        assert peak < 4 * 1024**2
+        assert log.read_bytes() == data.replace(needle, b"[REDACTED]")
+        assert clean.stat().st_mtime_ns == clean_mtime
 
     @requires_unprivileged_posix
     async def test_unscrubbable_trial_aborts_archiving(self, template_task, tmp_path):
