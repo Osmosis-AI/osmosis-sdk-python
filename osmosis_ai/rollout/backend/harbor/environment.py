@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from harbor.models.environment_type import EnvironmentType
-from harbor.models.task.config import NetworkMode
+from harbor.models.task.config import NetworkMode, NetworkPolicy
 from harbor.models.task.config import TaskConfig as TaskNetworkConfig
 from harbor.models.trial.config import (
     AgentConfig as HarborAgentConfig,
@@ -21,9 +21,28 @@ from harbor.models.trial.config import (
 from harbor.models.trial.config import (
     EnvironmentConfig as HarborEnvironmentConfig,
 )
-from harbor.trial.network_policy import resolve_agent_phase_policy
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+
+def _preserve_offline_network_policies() -> None:
+    from harbor.trial import trial
+
+    add_inference_hosts = getattr(trial, "add_inference_hosts", None)
+    if add_inference_hosts is None:
+        return
+
+    # Harbor 0.27 adds inference hosts even to explicitly offline phases.
+    # Keep those phases offline while retaining automatic allowlist handling.
+    def add_hosts(policy: NetworkPolicy, hosts: list[str]) -> NetworkPolicy:
+        if policy.network_mode is NetworkMode.NO_NETWORK:
+            return policy
+        return add_inference_hosts(policy, hosts)
+
+    vars(trial)["add_inference_hosts"] = add_hosts
+
+
+_preserve_offline_network_policies()
 
 
 def apply_opensandbox_defaults(kwargs: dict[str, Any]) -> None:
@@ -180,14 +199,16 @@ def apply_chat_endpoint_egress(
         return None
 
     baseline = task_config.environment.resolve_baseline()
-    # Both call sites hand over freshly built configs, so extra_allowed_hosts
-    # is empty here and the resolver's extras merge is a no-op.
-    agent_modes = {
-        resolve_agent_phase_policy(
-            task_config, agent_config, baseline, step_cfg=step
-        ).network_mode
-        for step in (task_config.steps or [None])
-    }
+    # Resolve the declared policies before merging run-specific host overrides.
+    task_agent_policy = task_config.agent.explicit_phase_policy() or baseline
+    agent_modes = (
+        {
+            (step.agent.explicit_phase_policy() or task_agent_policy).network_mode
+            for step in task_config.steps
+        }
+        if task_config.steps
+        else {task_agent_policy.network_mode}
+    )
     surfaces: list[list[str]] = []
     if baseline.network_mode is NetworkMode.ALLOWLIST:
         surfaces.append(environment_config.extra_allowed_hosts)

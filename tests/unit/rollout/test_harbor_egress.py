@@ -9,13 +9,16 @@ that declares ``no-network`` is never modified.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("harbor")
 
-from harbor.models.trial.config import AgentConfig, EnvironmentConfig
+from harbor.environments.capabilities import EnvironmentCapabilities
+from harbor.models.trial.config import AgentConfig, EnvironmentConfig, VerifierConfig
+from harbor.trial.network_policy import TrialNetworkPlan
+from harbor.trial.trial import Trial
 
 from osmosis_ai.rollout.backend.harbor.environment import (
     apply_chat_endpoint_egress,
@@ -187,31 +190,31 @@ def test_a_docker_rewritten_localhost_url_is_allowlisted_by_its_rewritten_host(
 
 
 def _resolved(
-    task_dir: Path, environment: EnvironmentConfig, agent: AgentConfig
-) -> Any:
+    task_dir: Path,
+    environment: EnvironmentConfig,
+    agent: AgentConfig,
+    *,
+    runtime_agent: object | None = None,
+) -> TrialNetworkPlan:
     """Ask Harbor itself what policies it will enforce, post-injection."""
-    from harbor.models.task.config import TaskConfig as HarborTaskConfig
-    from harbor.trial.network_policy import (
-        resolve_agent_env_baseline,
-        resolve_agent_phase_policy,
-        resolve_verifier_env_baseline,
-        resolve_verifier_phase_policy,
-    )
-
-    task_cfg = HarborTaskConfig.model_validate_toml(
-        (task_dir / "task.toml").read_text()
-    )
-    env_baseline = resolve_agent_env_baseline(task_cfg, environment)
-    verifier_baseline = resolve_verifier_env_baseline(
-        task_cfg, environment, None, env_config=task_cfg.environment
-    )
-    return {
-        "agent_env": env_baseline,
-        "agent_phase": resolve_agent_phase_policy(task_cfg, agent, env_baseline),
-        "verifier_phase": resolve_verifier_phase_policy(
-            task_cfg, baseline=verifier_baseline
+    task_cfg = load_task_network_config(task_dir)
+    assert task_cfg is not None
+    instance = SimpleNamespace(
+        task=SimpleNamespace(config=task_cfg),
+        config=SimpleNamespace(
+            agent=agent,
+            environment=environment,
+            verifier=VerifierConfig(),
+            install_only=False,
+            is_regrade=False,
         ),
-    }
+        agent_environment=SimpleNamespace(
+            capabilities=EnvironmentCapabilities(dynamic_network_policy=True)
+        ),
+        agent=runtime_agent,
+        user_agent=None,
+    )
+    return Trial._network_plan(instance, env_config=task_cfg.environment)
 
 
 def test_an_offline_agent_phase_stays_offline_under_an_allowlist_environment(
@@ -231,8 +234,8 @@ def test_an_offline_agent_phase_stays_offline_under_an_allowlist_environment(
     assert agent.extra_allowed_hosts == []
 
     policies = _resolved(task_dir, environment, agent)
-    assert policies["agent_phase"].network_mode.value == "no-network"
-    assert policies["agent_phase"].allowed_hosts == []
+    assert policies.agent_phase.network_mode.value == "no-network"
+    assert policies.agent_phase.allowed_hosts == []
 
 
 def test_an_offline_environment_does_not_leak_through_the_verifier(
@@ -251,9 +254,9 @@ def test_an_offline_environment_does_not_leak_through_the_verifier(
     assert agent.extra_allowed_hosts == ["chat.example.com"]
 
     policies = _resolved(task_dir, environment, agent)
-    assert policies["agent_env"].network_mode.value == "no-network"
-    assert policies["verifier_phase"].network_mode.value == "no-network"
-    assert policies["agent_phase"].network_mode.value == "allowlist"
+    assert policies.agent_env_baseline.network_mode.value == "no-network"
+    assert policies.verifier_phase.network_mode.value == "no-network"
+    assert policies.agent_phase.network_mode.value == "allowlist"
 
 
 def test_an_offline_step_keeps_the_agent_surface_untouched(tmp_path: Path) -> None:
@@ -294,5 +297,23 @@ def test_the_plain_allowlist_task_still_gets_both_surfaces(tmp_path: Path) -> No
     assert agent.extra_allowed_hosts == ["chat.example.com"]
 
     policies = _resolved(task_dir, environment, agent)
-    assert policies["agent_phase"].network_mode.value == "allowlist"
-    assert "chat.example.com" in policies["agent_phase"].allowed_hosts
+    assert policies.agent_phase.network_mode.value == "allowlist"
+    assert "chat.example.com" in policies.agent_phase.allowed_hosts
+
+
+def test_harbor_does_not_open_an_offline_phase_for_inference(tmp_path: Path) -> None:
+    from harbor.agents.factory import AgentFactory
+
+    from osmosis_ai.rollout.backend.harbor.native_agents import (
+        NATIVE_AGENTS,
+        native_agent_config,
+    )
+
+    task_dir = _task_dir(tmp_path, agent='network_mode = "no-network"')
+    agent_config = native_agent_config(
+        "pi", NATIVE_AGENTS["pi"], "openai/test", CHAT_URL, "test-key"
+    )
+    pi = AgentFactory.create_agent_from_config(agent_config, tmp_path / "agent")
+    plan = _resolved(task_dir, EnvironmentConfig(), agent_config, runtime_agent=pi)
+    assert plan.agent_phase.network_mode.value == "no-network"
+    assert plan.agent_phase.allowed_hosts == []

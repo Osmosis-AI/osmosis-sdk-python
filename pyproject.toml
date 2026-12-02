@@ -123,10 +123,10 @@ openai-agents = [
     "click>=8.3.3",
 ]
 
-# Harbor execution backend. Support compatible release lines; application
-# deployments own their exact release or fork revision.
+# Harbor execution backend. Application deployments select their exact release
+# or fork revision; the Harbor compatibility job exercises the Osmosis pin.
 harbor = [
-    "harbor[daytona,opensandbox]>=0.20.0,<0.25",
+    "harbor[daytona,opensandbox]>=0.20.0,<0.28",
     # Supported Harbor releases import the Daytona 0.x API from the package root.
     "daytona<1",
     "opentelemetry-api>=1.45.2,<2.0.0",

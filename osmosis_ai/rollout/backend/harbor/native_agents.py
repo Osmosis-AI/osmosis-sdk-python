@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,6 +43,39 @@ _PREBAKED_OPENCODE_BIN_DIR = "/opt/osmosis-agent/bin"
 _MUSL_CHECK = "ldd --version 2>&1 | grep -qi musl || [ -f /etc/alpine-release ]"
 _OPENCODE_PATCHED = False
 _PI_PATCHED = False
+_PI_TOKEN_FIELDS = (
+    "input",
+    "output",
+    "cacheRead",
+    "cacheWrite",
+    "reasoning",
+    "totalTokens",
+)
+
+
+def _pi_subagent_usage(details: object) -> dict[str, Any] | None:
+    results = details.get("results") if isinstance(details, dict) else None
+    if not isinstance(results, list):
+        return None
+    tokens: Counter[str] = Counter()
+    cost = 0.0
+    for result in results:
+        usage = result.get("usage") if isinstance(result, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        counts = {
+            key: value
+            for key in _PI_TOKEN_FIELDS
+            if type(value := usage.get(key)) is int and value
+        }
+        if not counts:
+            continue
+        tokens.update(counts)
+        cost_data = usage.get("cost")
+        cost_total = cost_data.get("total") if isinstance(cost_data, dict) else None
+        if isinstance(cost_total, int | float) and cost_total > 0:
+            cost += cost_total
+    return {**tokens, "cost": {"total": cost}} if tokens else None
 
 
 def _convert_pi_events_to_trajectory(
@@ -232,16 +266,12 @@ def _convert_pi_events_to_trajectory(
             details = message.get("details")
             if isinstance(details, dict):
                 extra["details"] = details
-                if isinstance(details.get("results"), list):
-                    for sub_res in details["results"]:
-                        if not isinstance(sub_res, dict):
-                            continue
-                        sub_m = _metrics(sub_res.get("usage"))
-                        if sub_m is not None:
-                            total_prompt += sub_m.prompt_tokens or 0
-                            total_completion += sub_m.completion_tokens or 0
-                            total_cached += sub_m.cached_tokens or 0
-                            total_cost += sub_m.cost_usd or 0.0
+                sub_m = _metrics(_pi_subagent_usage(details))
+                if sub_m is not None:
+                    total_prompt += sub_m.prompt_tokens or 0
+                    total_completion += sub_m.completion_tokens or 0
+                    total_cached += sub_m.cached_tokens or 0
+                    total_cost += sub_m.cost_usd or 0.0
             step.observation.results.append(
                 ObservationResult(
                     source_call_id=tc_id,
@@ -501,6 +531,29 @@ def _ensure_pi_support() -> None:
     Pi._write_custom_models_json = _write_custom_models_json
     Pi.run = _run_pi
 
+    select_events_name = "_active_session_events"
+    select_events = getattr(Pi, select_events_name, None)
+    if select_events is not None:
+
+        def _active_session_events(
+            events: list[tuple[int, dict[str, Any]]],
+        ) -> list[tuple[int, dict[str, Any]]]:
+            for _, event in events:
+                message = event.get("message")
+                if (
+                    isinstance(message, dict)
+                    and message.get("role") == "toolResult"
+                    and message.get("usage") is None
+                    and (usage := _pi_subagent_usage(message.get("details")))
+                    is not None
+                ):
+                    # Harbor accounts for top-level tool usage. Osmosis's Pi
+                    # subagent extension reports it on each nested result.
+                    message["usage"] = usage
+            return select_events(events)
+
+        setattr(Pi, select_events_name, staticmethod(_active_session_events))
+
     orig_populate = Pi.populate_context_post_run
 
     def populate_context_post_run(self: Any, context: Any) -> None:
@@ -509,7 +562,6 @@ def _ensure_pi_support() -> None:
         if trajectory_path.is_file():
             return
         session_dir = self.logs_dir / "pi" / "sessions"
-        lines: list[str] = []
         try:
             session_files = (
                 sorted(
@@ -519,14 +571,17 @@ def _ensure_pi_support() -> None:
                 if session_dir.is_dir()
                 else []
             )
-            if session_files:
-                for sf in session_files:
-                    lines.extend(sf.read_text().splitlines())
-            elif (self.logs_dir / "pi.txt").is_file():
-                lines = (self.logs_dir / "pi.txt").read_text().splitlines()
-        except OSError:
+            if not session_files and (self.logs_dir / "pi.txt").is_file():
+                session_files = [self.logs_dir / "pi.txt"]
+
+            def lines() -> Iterable[str]:
+                for session_file in session_files:
+                    with session_file.open(encoding="utf-8") as stream:
+                        yield from stream
+
+            trajectory = _convert_pi_events_to_trajectory(self, lines())
+        except (OSError, UnicodeError):
             return
-        trajectory = _convert_pi_events_to_trajectory(self, lines)
         if trajectory is not None:
             with contextlib.suppress(OSError):
                 trajectory_path.write_text(
