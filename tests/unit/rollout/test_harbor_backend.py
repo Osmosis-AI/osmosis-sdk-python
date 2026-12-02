@@ -7,8 +7,9 @@ import os
 import threading
 import time
 import tracemalloc
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from multiprocessing import get_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2935,6 +2936,15 @@ requires_unprivileged_posix = pytest.mark.skipif(
 )
 
 
+def _measure_scrub_allocations(backend: HarborBackend, key: str) -> int:
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    before, _ = tracemalloc.get_traced_memory()
+    backend.scrub_trial_credentials("r1", key)
+    _, peak = tracemalloc.get_traced_memory()
+    return peak - before
+
+
 class TestCredentialScrubFailsClosed:
     SECRET = "rk-controller-secret-abc123XYZ"
 
@@ -3039,18 +3049,13 @@ class TestCredentialScrubFailsClosed:
         os.utime(clean, ns=(1_000_000_000, 1_000_000_000))
         clean_mtime = clean.stat().st_mtime_ns
 
-        already_tracing = tracemalloc.is_tracing()
-        tracemalloc.start()
-        try:
-            tracemalloc.reset_peak()
-            before, _ = tracemalloc.get_traced_memory()
-            backend.scrub_trial_credentials("r1", key)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            if not already_tracing:
-                tracemalloc.stop()
+        # Measure in a fresh interpreter to preserve the caller's tracing history.
+        with ProcessPoolExecutor(
+            max_workers=1, mp_context=get_context("spawn")
+        ) as pool:
+            peak = pool.submit(_measure_scrub_allocations, backend, key).result()
 
-        assert peak - before < 4 * 1024**2
+        assert peak < 4 * 1024**2
         assert log.read_bytes() == data.replace(needle, b"[REDACTED]")
         assert clean.stat().st_mtime_ns == clean_mtime
 
