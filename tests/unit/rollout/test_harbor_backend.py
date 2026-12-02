@@ -1095,9 +1095,10 @@ class TestNativeAgents:
             agent_md = uploaded[f"/tmp/harbor-pi-agent/agents/{name}.md"]
             assert f"name: {name}\n" in agent_md
             assert "\nmodel:" not in agent_md
-        run_cmd = agent.exec_as_agent.await_args_list[-1].kwargs["command"]
-        assert "real Pi subagents" in run_cmd
-        assert 'native `subagent` tool calls with `agent="general"`' in run_cmd
+        launch = agent.exec_as_agent.await_args.kwargs
+        prompt = "\n".join([launch["command"], *launch["env"].values()])
+        assert "real Pi subagents" in prompt
+        assert 'native `subagent` tool calls with `agent="general"`' in prompt
 
         session_dir = agent.logs_dir / "pi" / "sessions"
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -1132,11 +1133,18 @@ class TestNativeAgents:
                                 "results": [
                                     {
                                         "usage": {
-                                            "input": 20,
-                                            "output": 8,
-                                            "totalTokens": 28,
+                                            "input": 12,
+                                            "output": 4,
+                                            "totalTokens": 16,
                                         }
-                                    }
+                                    },
+                                    {
+                                        "usage": {
+                                            "input": 8,
+                                            "output": 4,
+                                            "totalTokens": 12,
+                                        }
+                                    },
                                 ]
                             },
                         },
@@ -1153,11 +1161,9 @@ class TestNativeAgents:
         assert ctx.n_input_tokens == 30
         assert ctx.n_output_tokens == 13
 
-    async def test_pi_trajectory_and_preview_edge_cases(self, template_task, tmp_path):
+    @pytest.fixture
+    def pi_agent(self, template_task, tmp_path):
         from harbor.agents.factory import AgentFactory
-        from harbor.models.agent.context import AgentContext
-
-        from osmosis_ai.rollout.backend.harbor import preview_agents
 
         backend = self.backend_for(
             "pi", template_task, model_name="gemini/gemini-3.8-flash"
@@ -1170,14 +1176,67 @@ class TestNativeAgents:
                 api_key="key-r1",
             ),
         )
-        agent = AgentFactory.create_agent_from_config(config, tmp_path / "logs")
+        return AgentFactory.create_agent_from_config(config, tmp_path / "logs")
+
+    def test_pi_fallback_joins_tool_result_across_session_files(self, pi_agent):
+        from harbor.models.agent.context import AgentContext
+
+        session_dir = pi_agent.logs_dir / "pi" / "sessions"
+        session_dir.mkdir(parents=True)
+        first = session_dir / "z-original.jsonl"
+        first.write_text(
+            '{"type":"message","message":{"role":"assistant",'
+            '"content":[{"type":"toolCall","id":"call","name":"bash"}]}}\n'
+        )
+        os.utime(first, ns=(1_000_000_000, 1_000_000_000))
+        (session_dir / "a-resumed.jsonl").write_text(
+            '{"type":"message","message":{"role":"toolResult","toolCallId":"call",'
+            '"content":[{"type":"text","text":"resumed result"}]}}\n'
+        )
+
+        pi_agent.populate_context_post_run(AgentContext())
+
+        trajectory = json.loads((pi_agent.logs_dir / "trajectory.json").read_text())
+        result = trajectory["steps"][0]["observation"]["results"][0]
+        assert result["source_call_id"] == "call"
+        assert result["content"] == "resumed result"
+
+    def test_pi_keeps_trajectory_when_harbor_has_result(self, pi_agent):
+        from harbor.models.agent.context import AgentContext
+
+        session_dir = pi_agent.logs_dir / "pi" / "sessions"
+        session_dir.mkdir(parents=True)
+        (session_dir / "active.jsonl").write_text(
+            '{"type":"session","id":"active"}\n'
+            '{"type":"message","message":{"role":"assistant","content":"active result"}}\n'
+        )
+        pi_agent.populate_context_post_run(AgentContext())
+        trajectory_path = pi_agent.logs_dir / "trajectory.json"
+        original = json.loads(trajectory_path.read_text())
+        assert original["session_id"] == "active"
+
+        older = session_dir / "older.jsonl"
+        older.write_text(
+            '{"type":"session","id":"older"}\n'
+            '{"type":"message","message":{"role":"assistant","content":"older result"}}\n'
+        )
+        os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+        pi_agent.populate_context_post_run(AgentContext())
+
+        assert json.loads(trajectory_path.read_text()) == original
+
+    async def test_pi_trajectory_and_preview_edge_cases(self, pi_agent, tmp_path):
+        from harbor.models.agent.context import AgentContext
+
+        from osmosis_ai.rollout.backend.harbor import preview_agents
+
+        agent = pi_agent
         session_dir = agent.logs_dir / "pi" / "sessions"
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. Multiple chronological session files + model_change + empty error turn + mixed message_end ignored
-        s1 = session_dir / "01-first.jsonl"
-        s2 = session_dir / "02-second.jsonl"
-        s1.write_text(
+        # A Pi session contains the full history of its active conversation.
+        session = session_dir / "session.jsonl"
+        session.write_text(
             "\n".join(
                 json.dumps(ev)
                 for ev in [
@@ -1196,7 +1255,7 @@ class TestNativeAgents:
                         "type": "message",
                         "message": {
                             "role": "assistant",
-                            "stopReason": "error",
+                            "stopReason": "aborted",
                             "content": [],
                         },
                     },
@@ -1233,15 +1292,6 @@ class TestNativeAgents:
                             "usage": {"input": 999, "output": 999, "totalTokens": 1998},
                         },
                     },
-                ]
-            )
-        )
-        os.utime(s1, ns=(1_000_000_000, 1_000_000_000))
-        s2.write_text(
-            "\n".join(
-                json.dumps(ev)
-                for ev in [
-                    {"type": "session", "id": "sess-resumed"},
                     {
                         "type": "message",
                         "message": {
@@ -1267,7 +1317,6 @@ class TestNativeAgents:
                 ]
             )
         )
-        os.utime(s2, ns=(2_000_000_000, 2_000_000_000))
 
         ctx = AgentContext()
         agent.populate_context_post_run(ctx)
@@ -1286,14 +1335,7 @@ class TestNativeAgents:
         assert ctx.n_cache_tokens == 3
         assert ctx.cost_usd == pytest.approx(0.007)
 
-        # 2. Existing trajectory.json is preserved if already written before hook runs
-        (agent.logs_dir / "trajectory.json").write_text('{"preserved": true}')
-        agent.populate_context_post_run(AgentContext())
-        assert json.loads((agent.logs_dir / "trajectory.json").read_text()) == {
-            "preserved": True
-        }
-
-        # 3. Stream mode (pi.txt + _PreviewPi) with legacy tool_result_end and truncated tail
+        # Preview uses a partial stream with legacy tool_result_end and a truncated tail.
         stream_bytes = (
             b"\n".join(
                 json.dumps(ev).encode()

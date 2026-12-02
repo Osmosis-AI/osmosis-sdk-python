@@ -175,12 +175,12 @@ async def test_opencode_reinstalls_when_pinned_version_mismatches_prebaked(tmp_p
     await agent.install(Env())
 
     if has_ensure:
-        agent.ensure_system_dependencies.assert_called_once()
-        assert agent.ensure_system_dependencies.call_args.args[1] == (
-            "curl",
-            "bash",
-            "coreutils",
-        )
+        installed = {
+            dep
+            for call in agent.ensure_system_dependencies.call_args_list
+            for dep in call.args[1]
+        }
+        assert installed == {"curl", "bash", "coreutils"}
     agent.exec_as_agent.assert_called_once()
 
 
@@ -214,10 +214,13 @@ async def test_opencode_installs_when_prebaked_probe_misses(tmp_path, is_musl):
     await agent.install(Env())
 
     if has_ensure:
-        deps = agent.ensure_system_dependencies.call_args.args[1]
-        assert deps == (
-            ("curl", "bash", "coreutils", "nodejs", "npm")
-            if is_musl
-            else ("curl", "bash", "coreutils")
-        )
+        installed = {
+            dep
+            for call in agent.ensure_system_dependencies.call_args_list
+            for dep in call.args[1]
+        }
+        required = {"curl", "bash", "coreutils"}
+        if is_musl:
+            required.update({"nodejs", "npm"})
+        assert installed == required
     agent.exec_as_agent.assert_called_once()

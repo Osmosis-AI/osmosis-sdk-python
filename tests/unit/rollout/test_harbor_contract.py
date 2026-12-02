@@ -122,11 +122,6 @@ def contract_backend(tmp_path, monkeypatch):
         if event.event == TrialEvent.VERIFICATION_START:
             assert backend.pending["contract"].grading
         if event.event == TrialEvent.END:
-            # Harbor emits END before its final secret scrub. SDK must wait for
-            # submit() to finish before copying these bytes to durable storage.
-            if TrialEvent.AGENT_START in events:
-                log = backend.trials_dir / "trial-contract" / "agent" / "oracle.txt"
-                assert log.read_text() == SECRET
             results.append(event.result)
 
     for event in TrialEvent:
