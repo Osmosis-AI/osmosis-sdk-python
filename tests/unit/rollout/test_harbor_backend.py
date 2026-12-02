@@ -1161,11 +1161,9 @@ class TestNativeAgents:
         assert ctx.n_input_tokens == 30
         assert ctx.n_output_tokens == 13
 
-    async def test_pi_trajectory_and_preview_edge_cases(self, template_task, tmp_path):
+    @pytest.fixture
+    def pi_agent(self, template_task, tmp_path):
         from harbor.agents.factory import AgentFactory
-        from harbor.models.agent.context import AgentContext
-
-        from osmosis_ai.rollout.backend.harbor import preview_agents
 
         backend = self.backend_for(
             "pi", template_task, model_name="gemini/gemini-3.8-flash"
@@ -1178,7 +1176,61 @@ class TestNativeAgents:
                 api_key="key-r1",
             ),
         )
-        agent = AgentFactory.create_agent_from_config(config, tmp_path / "logs")
+        return AgentFactory.create_agent_from_config(config, tmp_path / "logs")
+
+    def test_pi_fallback_joins_tool_result_across_session_files(self, pi_agent):
+        from harbor.models.agent.context import AgentContext
+
+        session_dir = pi_agent.logs_dir / "pi" / "sessions"
+        session_dir.mkdir(parents=True)
+        first = session_dir / "z-original.jsonl"
+        first.write_text(
+            '{"type":"message","message":{"role":"assistant",'
+            '"content":[{"type":"toolCall","id":"call","name":"bash"}]}}\n'
+        )
+        os.utime(first, ns=(1_000_000_000, 1_000_000_000))
+        (session_dir / "a-resumed.jsonl").write_text(
+            '{"type":"message","message":{"role":"toolResult","toolCallId":"call",'
+            '"content":[{"type":"text","text":"resumed result"}]}}\n'
+        )
+
+        pi_agent.populate_context_post_run(AgentContext())
+
+        trajectory = json.loads((pi_agent.logs_dir / "trajectory.json").read_text())
+        result = trajectory["steps"][0]["observation"]["results"][0]
+        assert result["source_call_id"] == "call"
+        assert result["content"] == "resumed result"
+
+    def test_pi_keeps_trajectory_when_harbor_has_result(self, pi_agent):
+        from harbor.models.agent.context import AgentContext
+
+        session_dir = pi_agent.logs_dir / "pi" / "sessions"
+        session_dir.mkdir(parents=True)
+        (session_dir / "active.jsonl").write_text(
+            '{"type":"session","id":"active"}\n'
+            '{"type":"message","message":{"role":"assistant","content":"active result"}}\n'
+        )
+        pi_agent.populate_context_post_run(AgentContext())
+        trajectory_path = pi_agent.logs_dir / "trajectory.json"
+        original = json.loads(trajectory_path.read_text())
+        assert original["session_id"] == "active"
+
+        older = session_dir / "older.jsonl"
+        older.write_text(
+            '{"type":"session","id":"older"}\n'
+            '{"type":"message","message":{"role":"assistant","content":"older result"}}\n'
+        )
+        os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+        pi_agent.populate_context_post_run(AgentContext())
+
+        assert json.loads(trajectory_path.read_text()) == original
+
+    async def test_pi_trajectory_and_preview_edge_cases(self, pi_agent, tmp_path):
+        from harbor.models.agent.context import AgentContext
+
+        from osmosis_ai.rollout.backend.harbor import preview_agents
+
+        agent = pi_agent
         session_dir = agent.logs_dir / "pi" / "sessions"
         session_dir.mkdir(parents=True, exist_ok=True)
 
