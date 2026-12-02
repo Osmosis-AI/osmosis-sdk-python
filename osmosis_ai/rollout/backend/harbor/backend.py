@@ -168,6 +168,41 @@ class CredentialScrubError(RuntimeError):
     """
 
 
+def _scrub_trial_file(path: Path, needle: bytes) -> None:
+    """Replace an exact key in a binary file, opening it for writing only on a match."""
+    replacement = b"[REDACTED]"
+    block_size = max(64 * 1024, len(needle))
+    carry = b""
+    with path.open("rb") as source, contextlib.ExitStack() as files:
+        destination = output = None
+        while block := source.read(block_size):
+            data = carry + block
+            parts = data.split(needle)
+            # Only the final unmatched bytes can start a key in the next block.
+            tail = parts[-1]
+            cut = max(0, len(tail) - len(needle) + 1)
+            carry = tail[cut:]
+            if output is None:
+                if len(parts) == 1:
+                    continue
+                destination = files.enter_context(path.open("r+b"))
+                destination.seek(source.tell() - len(data))
+                # Shorter replacements can be written behind the reader. If the
+                # marker expands the key, stage the suffix to protect unread bytes.
+                output = destination
+                if len(replacement) > len(needle):
+                    output = files.enter_context(tempfile.TemporaryFile())
+            parts[-1] = tail[:cut]
+            output.write(replacement.join(parts))
+
+        if destination is not None and output is not None:
+            output.write(carry)
+            if output is not destination:
+                output.seek(0)
+                shutil.copyfileobj(output, destination)
+            destination.truncate()
+
+
 def trial_cancelled(err: Any) -> bool:
     """True when harbor recorded an external cancellation on the trial result."""
     return err is not None and err.exception_type == "CancelledError"
@@ -866,15 +901,7 @@ class HarborBackend(ExecutionBackend):
                 try:
                     if path.is_symlink() or not path.is_file():
                         continue
-                    data = path.read_bytes()
-                except OSError:
-                    if not self._delete_unscrubbable(path):
-                        unremovable.append(path)
-                    continue
-                if needle not in data:
-                    continue
-                try:
-                    path.write_bytes(data.replace(needle, b"[REDACTED]"))
+                    _scrub_trial_file(path, needle)
                 except OSError:
                     if not self._delete_unscrubbable(path):
                         unremovable.append(path)
