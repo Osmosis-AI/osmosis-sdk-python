@@ -2,7 +2,7 @@
 
 This file records changes to `osmosis-ai`. For earlier versions, see [GitHub Releases](https://github.com/Osmosis-AI/osmosis-sdk-python/releases).
 
-## 0.3.14rc1 - 2026-12-01
+## 0.3.14 - 2026-12-02
 
 ### Changed
 
@@ -10,12 +10,16 @@ This file records changes to `osmosis-ai`. For earlier versions, see [GitHub Rel
 
 ### Fixed
 
-- Keep Harbor task phases configured with `no-network` offline when inference hosts are configured ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498)).
-- Include Pi subagent token usage and cost in both native and fallback rollout trajectories ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498)).
-- Reduce peak memory when redacting large Harbor logs and scrubbing retained trial files before archiving ([#496](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/496), [#497](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/497)).
-- Require `opentelemetry-api>=1.45.2` in the `server`, `strands`, and `harbor` extras to prevent excessive CPU use when parsing untrusted `traceparent` headers ([#493](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/493)).
+- Harbor task phases set to `no-network` stay offline even when the rollout configures inference hosts ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498)).
+- Native and fallback Pi trajectories include subagent tokens and costs in their totals, and fallback conversion reads large session logs incrementally ([#498](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/498)).
+- Redacting large Harbor logs and removing credentials from retained trial files before archiving now use less peak memory ([#496](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/496), [#497](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/497)).
+- The `server`, `strands`, and `harbor` extras require `opentelemetry-api>=1.45.2` to prevent excessive CPU use when parsing untrusted `traceparent` headers ([#493](https://github.com/Osmosis-AI/osmosis-sdk-python/pull/493)).
 
-[Full changelog](https://github.com/Osmosis-AI/osmosis-sdk-python/compare/v0.3.13...v0.3.14rc1)
+[Full changelog](https://github.com/Osmosis-AI/osmosis-sdk-python/compare/v0.3.13...v0.3.14)
+
+## 0.3.14rc1 - 2026-12-01
+
+See the [0.3.14rc1 release notes](https://github.com/Osmosis-AI/osmosis-sdk-python/releases/tag/v0.3.14rc1).
 
 ## 0.3.13 - 2026-11-17
 
