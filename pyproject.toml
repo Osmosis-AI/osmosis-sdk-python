@@ -77,19 +77,17 @@ server = [
 # LiteLLM >=1.109.0 avoids fastuuid's unsupported native build on Python 3.15
 # and is above every release affected by GHSA-7hp6-4w63-5g45 and the earlier
 # advisories, including GHSA-g5ff-637f-6q2m and the 1.104.0rc1 prerelease.
-# LiteLLM's tool-call path imports orjson at runtime, although LiteLLM declares
-# it only through its much larger proxy extra. fsspec arrives via tokenizers
-# and huggingface-hub; >=2026.6.0 fixes GHSA-27vj-qcqg-25rc. Each owning
-# extra repeats the floor so published wheel installs enforce it.
-# filelock also arrives via huggingface-hub (and Harbor); >=4.2.1 fixes
-# GHSA-v4x8-3wr5-3wq8, GHSA-567q-5qvw-pf92, and GHSA-9vhv-jxww-xfm5.
+# At this floor, regular function tools skip LiteLLM's MCP proxy handler,
+# so they no longer need the unpatched orjson dependency (GHSA-x24x-6cph-g679).
+# fsspec arrives via tokenizers and huggingface-hub (GHSA-27vj-qcqg-25rc).
+# Each owning extra repeats the filelock floor for the 4.3.0 locking fixes
+# (including GHSA-cx2x-xp53-fq3w and GHSA-5qxg-3g64-7g62).
 strands = [
     "strands-agents[litellm]>=1.48.0,<2.0.0",
     "opentelemetry-api>=1.45.2,<2.0.0",
     "litellm>=1.109.0,<2.0.0",
     "fsspec>=2026.6.0",
-    "filelock>=4.2.1",
-    "orjson>=3.11.6,<4.0",
+    "filelock>=4.3.0",
     # GHSA-2g87-pp6c-29x5, GHSA-5wr8-gcqf-gqf3, GHSA-494j-54xm-rwp3.
     "aiohttp>=3.14.4",
     # Transitive via aiohttp; fixes GHSA-54p9-h82j-f925.
@@ -112,8 +110,7 @@ openai-agents = [
     "openai-agents[litellm]>=0.18.1,<0.21",
     "litellm>=1.109.0,<2.0.0",
     "fsspec>=2026.6.0",
-    "filelock>=4.2.1",
-    "orjson>=3.11.6,<4.0",
+    "filelock>=4.3.0",
     "aiohttp>=3.14.4",
     "multidict>=6.9.1",
     "urllib3>=2.8.0",
@@ -144,8 +141,7 @@ harbor = [
     # this feature.
     "litellm>=1.109.0,<2.0.0",
     "fsspec>=2026.6.0",
-    "filelock>=4.2.1",
-    "orjson>=3.11.6,<4.0",
+    "filelock>=4.3.0",
     "aiohttp>=3.14.4",
     "multidict>=6.9.1",
     "urllib3>=2.8.0",
@@ -157,8 +153,7 @@ harbor = [
 rubric = [
     "litellm>=1.109.0,<2.0.0",
     "fsspec>=2026.6.0",
-    "filelock>=4.2.1",
-    "orjson>=3.11.6,<4.0",
+    "filelock>=4.3.0",
     "aiohttp>=3.14.4",
     "multidict>=6.9.1",
     "urllib3>=2.8.0",
@@ -178,7 +173,7 @@ eval = [
     "osmosis-ai[server,parquet]",
     "litellm>=1.109.0,<2.0.0",
     "fsspec>=2026.6.0",
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "aiohttp>=3.14.4",
     "multidict>=6.9.1",
     # Same bundled CA security floor as the Harbor build tool.
@@ -202,7 +197,7 @@ dev = [
     "pre-commit>=4.6.0,<5.0.0",
     # pre-commit's virtualenv security floors for activators and seed links.
     "virtualenv>=21.14.13",
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "pyright[nodejs]==1.1.414",
     "pytest-xdist>=3.8.0,<4.0.0",
     "ty==0.0.84",

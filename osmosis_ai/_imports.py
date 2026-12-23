@@ -26,7 +26,6 @@ EXTRA_MODULES: Final[Mapping[str, frozenset[str]]] = {
             "mcp",
             "multidict",
             "opentelemetry",
-            "orjson",
             "strands",
             "urllib3",
         }
@@ -42,7 +41,6 @@ EXTRA_MODULES: Final[Mapping[str, frozenset[str]]] = {
             "litellm",
             "mcp",
             "multidict",
-            "orjson",
             "urllib3",
         }
     ),
@@ -58,7 +56,6 @@ EXTRA_MODULES: Final[Mapping[str, frozenset[str]]] = {
             "litellm",
             "multidict",
             "opentelemetry",
-            "orjson",
             "platformdirs",
             "toml",
             "urllib3",
@@ -73,7 +70,6 @@ EXTRA_MODULES: Final[Mapping[str, frozenset[str]]] = {
             "fsspec",
             "litellm",
             "multidict",
-            "orjson",
             "urllib3",
         }
     ),

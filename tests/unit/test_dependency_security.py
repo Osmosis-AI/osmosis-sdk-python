@@ -53,6 +53,7 @@ def test_locked_fsspec_meets_security_floor() -> None:
         ("uv", ("project", "optional-dependencies", "harbor"), "0.13.4"),
         ("uv", ("project", "optional-dependencies", "eval"), "0.13.4"),
         ("virtualenv", ("dependency-groups", "dev"), "21.14.13"),
+        ("filelock", ("dependency-groups", "dev"), "4.3.0"),
     ],
 )
 def test_declared_dependency_floors_allow_patched_releases(
@@ -78,7 +79,7 @@ def test_declared_dependency_floors_allow_patched_releases(
     [
         ("certifi", ">=2026.10.19"),
         ("uv", ">=0.13.4"),
-        ("filelock", ">=4.2.1"),
+        ("filelock", ">=4.3.0"),
         ("litellm", ">=1.103.1,!=1.104.0rc1"),
         ("opentelemetry-api", ">=1.45.2"),
         ("strands-agents", ">=1.48.0"),
@@ -96,6 +97,11 @@ def test_locked_dependencies_meet_security_constraints(
     )
 
 
+def test_lock_excludes_unpatched_orjson() -> None:
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text())
+    assert all(package["name"] != "orjson" for package in lock["package"])
+
+
 @pytest.mark.parametrize(
     ("package", "constraint", "safe"),
     [
@@ -109,7 +115,7 @@ def test_locked_dependencies_meet_security_constraints(
         ("mcp", ">=2.2.0", True),
         ("uv", ">=0.13.4,<0.14", True),
         ("uv", "~=0.13.5", True),
-        ("filelock", ">=4.2.1", True),
+        ("filelock", ">=4.3.0", True),
         ("litellm", ">=1.103.1,!=1.104.0rc1,<2", True),
         ("opentelemetry-api", ">=1.45.2,<2", True),
         ("strands-agents", ">=1.48.0,<2", True),
@@ -126,6 +132,7 @@ def test_locked_dependencies_meet_security_constraints(
         ("uv", ">=0.9.7,<0.13", False),
         ("uv", ">=0.13.3,<0.14", False),
         ("filelock", ">=4.2.0", False),
+        ("filelock", ">=4.2.12", False),
         ("litellm", ">=1.100.4,<2", False),
         ("litellm", ">=1.103.1,<2", False),
         ("opentelemetry-api", ">=1.45.1,<2", False),
