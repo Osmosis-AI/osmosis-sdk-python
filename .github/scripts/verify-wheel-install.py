@@ -61,7 +61,6 @@ EXTRA_REQUIREMENTS: dict[str, set[str]] = {
         "mcp",
         "multidict",
         "opentelemetry-api",
-        "orjson",
         "pyjwt",
         "strands-agents",
         "urllib3",
@@ -75,7 +74,6 @@ EXTRA_REQUIREMENTS: dict[str, set[str]] = {
         "mcp",
         "multidict",
         "openai-agents",
-        "orjson",
         "pyjwt",
         "urllib3",
     },
@@ -89,7 +87,6 @@ EXTRA_REQUIREMENTS: dict[str, set[str]] = {
         "litellm",
         "multidict",
         "opentelemetry-api",
-        "orjson",
         "platformdirs",
         "pyjwt",
         "pyyaml",
@@ -104,7 +101,6 @@ EXTRA_REQUIREMENTS: dict[str, set[str]] = {
         "fsspec",
         "litellm",
         "multidict",
-        "orjson",
         "urllib3",
     },
     "parquet": {"pyarrow"},
@@ -125,7 +121,7 @@ EXTRA_REQUIREMENTS: dict[str, set[str]] = {
 SECURITY_CONSTRAINTS = {
     "aiohttp": ">=3.14.4",
     "certifi": ">=2026.10.19",
-    "filelock": ">=4.2.1",
+    "filelock": ">=4.3.0",
     "litellm": ">=1.103.1,!=1.104.0rc1",
     "opentelemetry-api": ">=1.45.2",
     "strands-agents": ">=1.48.0",
@@ -138,7 +134,7 @@ SECURITY_CONSTRAINTS = {
 VULNERABLE_VERSIONS = {
     "aiohttp": ("3.0.0", "3.14.3"),
     "certifi": ("2019.3.9", "2025.11.12", "2026.10.18"),
-    "filelock": ("3.20.4", "3.29.4", "4.2.0"),
+    "filelock": ("3.20.4", "3.29.4", "4.2.0", "4.2.12"),
     "litellm": ("1.94.3", "1.100.3", "1.101.2", "1.102.1", "1.103.0", "1.104.0rc1"),
     "opentelemetry-api": ("1.39.1", "1.45.0", "1.45.1"),
     "strands-agents": ("1.32.0", "1.42.0", "1.47.0"),
@@ -469,7 +465,7 @@ SCENARIO_PRESENT: dict[str, set[str]] = {
     "strands": {"litellm", "strands-agents"},
     "openai-agents": {"litellm", "openai-agents"},
     "harbor": {"daytona", "harbor", "platformdirs", "pyyaml", "toml", "uv"},
-    "rubric": {"litellm", "orjson"},
+    "rubric": {"litellm"},
     "parquet": {"pyarrow"},
     "eval": {"fastapi", "litellm", "pyarrow", "uv", "uvicorn"},
     "full": {
@@ -478,7 +474,6 @@ SCENARIO_PRESENT: dict[str, set[str]] = {
         "harbor",
         "litellm",
         "openai-agents",
-        "orjson",
         "platformdirs",
         "pyarrow",
         "pyyaml",
@@ -499,7 +494,6 @@ SCENARIO_ABSENT: dict[str, set[str]] = {
         "harbor",
         "litellm",
         "openai-agents",
-        "orjson",
         "platformdirs",
         "pyarrow",
         "strands-agents",
@@ -513,7 +507,6 @@ SCENARIO_ABSENT: dict[str, set[str]] = {
         "harbor",
         "litellm",
         "openai-agents",
-        "orjson",
         "platformdirs",
         "pyarrow",
         "strands-agents",
@@ -558,7 +551,6 @@ SCENARIO_ABSENT: dict[str, set[str]] = {
         "harbor",
         "litellm",
         "openai-agents",
-        "orjson",
         "platformdirs",
         "strands-agents",
         "toml",
@@ -572,7 +564,6 @@ SCENARIO_ABSENT: dict[str, set[str]] = {
         "daytona",
         "harbor",
         "openai-agents",
-        "orjson",
         "platformdirs",
         "strands-agents",
         "toml",
@@ -755,7 +746,8 @@ def main() -> None:
     _assert_distributions(
         installed,
         present={"osmosis-ai", *present},
-        absent=absent,
+        # No patched orjson release is available (GHSA-x24x-6cph-g679).
+        absent={"orjson", *absent},
     )
 
     if args.scenario == "full":
