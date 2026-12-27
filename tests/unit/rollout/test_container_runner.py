@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import osmosis_ai.rollout.container.files as files
 import osmosis_ai.rollout.container.runner as runner
 from osmosis_ai.rollout.container.files import (
     INPUT_FILENAME,
@@ -403,6 +404,70 @@ class TestGraderSampleSource:
 
         assert loaded is not None
         assert loaded.messages == [{"role": "assistant", "content": "from atif"}]
+
+
+def grader_that(reward: float | None, remove: bool):
+    class Grader:
+        def __init__(self, config: Any) -> None:
+            pass
+
+        async def grade(self, ctx: Any) -> None:
+            if reward is not None:
+                ctx.set_reward(reward)
+            if remove:
+                ctx.sample.remove_sample = True
+
+    return Grader
+
+
+class TestGraderMainRemovedSample:
+    @pytest.fixture
+    def container(self, monkeypatch, tmp_path):
+        verifier = tmp_path / "verifier"
+        monkeypatch.setattr(runner, "AGENT_LOGS_DIR", tmp_path)
+        monkeypatch.setattr(runner, "TESTS_DIR", tmp_path / "tests")
+        monkeypatch.setattr(runner, "VERIFIER_LOGS_DIR", verifier)
+        monkeypatch.setattr(files, "VERIFIER_LOGS_DIR", verifier)
+        monkeypatch.setattr(runner, "HARBOR_ARTIFACTS_DIR", tmp_path / "artifacts")
+        stage_input(tmp_path)
+
+        def run(grader: Any, *, removed_by_workflow: bool = False) -> dict:
+            ContainerResult(
+                status=RolloutStatus.SUCCESS,
+                sample=RolloutSample(
+                    messages=[{"role": "assistant", "content": "x"}],
+                    remove_sample=removed_by_workflow,
+                ),
+            ).write(tmp_path / RESULT_FILENAME)
+            runner.grader_main(grader)
+            return json.loads((verifier / "reward.json").read_text())
+
+        return run
+
+    @pytest.mark.parametrize("reward", [1.0, 0.0])
+    def test_grader_removal_reaches_reward_file(self, container, reward):
+        assert container(grader_that(reward, remove=True)) == {
+            "reward": reward,
+            "remove_sample": 1,
+        }
+
+    def test_grader_removal_without_reward_still_writes_reward_file(self, container):
+        assert container(grader_that(None, remove=True)) == {
+            "reward": 0.0,
+            "remove_sample": 1,
+        }
+
+    def test_workflow_removal_without_reward_still_writes_reward_file(self, container):
+        rewards = container(grader_that(None, remove=False), removed_by_workflow=True)
+
+        assert rewards == {"reward": 0.0, "remove_sample": 1}
+
+    def test_kept_sample_writes_reward_only(self, container):
+        assert container(grader_that(0.5, remove=False)) == {"reward": 0.5}
+
+    def test_kept_sample_without_reward_still_fails(self, container):
+        with pytest.raises(RuntimeError, match="no reward after grading"):
+            container(grader_that(None, remove=False))
 
 
 class TestMessagesFromTrajectory:

@@ -3694,6 +3694,65 @@ class TestFailureCategorization:
         assert outcome.err_category == RolloutErrorCategory.VALIDATION_ERROR
         assert outcome.extra_fields["phase"] == "grading"
 
+    @pytest.mark.parametrize(
+        "rewards, expected_reward",
+        [
+            ({"reward": 1.0, "remove_sample": 1}, 1.0),
+            ({"reward": 0.0, "remove_sample": 1}, 0.0),
+        ],
+    )
+    async def test_grader_outcome_applies_removal_from_reward_file(
+        self, template_task, tmp_path, monkeypatch, rewards, expected_reward
+    ):
+        """A sample the SDK grader removed in the container stays removed."""
+        from types import SimpleNamespace
+
+        backend = HarborBackend(
+            orchestrator=TrialQueue(n_concurrent=1),
+            tasks_dir=template_task,
+            agent="terminus-2",
+            trials_dir=tmp_path / "trials",
+        )
+        sample = RolloutSample(messages=[{"role": "assistant", "content": "x"}])
+        monkeypatch.setattr(backend, "primary_sample", lambda *args: sample)
+        event = SimpleNamespace(
+            config=SimpleNamespace(trial_name="trial-r1"),
+            result=trial_result(verifier_result=SimpleNamespace(rewards=rewards)),
+        )
+        outcome = backend.grader_outcome(event, "r1", PendingTrial())
+
+        assert outcome.status == RolloutStatus.SUCCESS
+        assert outcome.sample is sample
+        assert sample.remove_sample is True
+        assert sample.reward == expected_reward
+
+    async def test_grader_outcome_keeps_sample_without_removal_key(
+        self, template_task, tmp_path, monkeypatch
+    ):
+        from types import SimpleNamespace
+
+        backend = HarborBackend(
+            orchestrator=TrialQueue(n_concurrent=1),
+            tasks_dir=template_task,
+            agent="terminus-2",
+            trials_dir=tmp_path / "trials",
+        )
+        sample = RolloutSample(messages=[{"role": "assistant", "content": "x"}])
+        monkeypatch.setattr(backend, "primary_sample", lambda *args: sample)
+        event = SimpleNamespace(
+            config=SimpleNamespace(trial_name="trial-r1"),
+            result=trial_result(
+                verifier_result=SimpleNamespace(
+                    rewards={"reward": 1.0, "remove_sample": 0}
+                )
+            ),
+        )
+        outcome = backend.grader_outcome(event, "r1", PendingTrial())
+
+        assert outcome.status == RolloutStatus.SUCCESS
+        assert sample.remove_sample is False
+        assert sample.reward == 1.0
+
     @pytest.mark.parametrize("reward", [float("nan"), float("inf"), "not-a-number"])
     async def test_grader_outcome_rejects_unusable_verifier_reward(
         self, template_task, tmp_path, reward

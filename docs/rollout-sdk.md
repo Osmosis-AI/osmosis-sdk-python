@@ -65,6 +65,7 @@ class Grader(ABC):
 - `ctx.sample` is the single `RolloutSample` produced by the workflow; it is `None` when an explicit output contains no sample or when a `None` return has no registered ambient source.
 - Attach its scalar reward with `ctx.set_reward(reward)`; this raises `ValueError` when `ctx.sample` is `None` ([context.py](../osmosis_ai/rollout/context.py)).
 - The reward must be a finite number. `NaN`, infinity, and non-numeric values raise `pydantic.ValidationError`, because a result containing one cannot be encoded as JSON. Leaving it unset (`None`) still means "not graded".
+- Set `ctx.sample.remove_sample = True` to drop the sample from training and evaluation; a removed sample needs no reward. `LocalBackend` and `HarborBackend` both honor it, and the Harbor grader carries the flag back in its `reward.json` (with `0.0` standing in for a missing reward).
 - `ctx.label` carries the dataset row's label (the ground-truth string).
 - `ctx.metadata` is the read-only input-side dataset row metadata.
 

@@ -218,7 +218,15 @@ def grader_main(grader_cls: Any, grader_config: Any = None) -> None:
     finally:
         snapshot_grader_artifacts(baseline)
 
-    if ctx.sample is None or ctx.sample.reward is None:
+    graded = ctx.sample
+    if graded is not None and graded.remove_sample:
+        # A removed sample needs no reward (validate_sample_has_reward allows
+        # it), but Harbor needs a reward file, so 0.0 stands in for a missing one.
+        reward = 0.0 if graded.reward is None else graded.reward
+        write_reward(reward, remove_sample=True)
+        print(f"Grading complete: sample removed (reward={graded.reward})")
+        return
+    if graded is None or graded.reward is None:
         raise RuntimeError("Sample has no reward after grading")
-    write_reward(ctx.sample.reward)
-    print(f"Grading complete: reward={ctx.sample.reward}")
+    write_reward(graded.reward)
+    print(f"Grading complete: reward={graded.reward}")
