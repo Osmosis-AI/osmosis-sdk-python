@@ -1,6 +1,9 @@
 name: Auto approve
 
-on: pull_request_target
+on: pull_request
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -14,14 +17,8 @@ jobs:
       contents: read
       pull-requests: write
     if: >-
-      github.actor == 'dependabot[bot]' ||
-      github.actor == 'BaiqingL' ||
-      github.actor == 'JoyboyBrian' ||
-      github.actor == 'JakeTrock' ||
-      github.actor == 'allenlinsh' ||
-      github.actor == 'mathewjhan' ||
-      github.actor == 'pandyamarut' ||
-      github.actor == 'artem-osmosis'
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["BaiqingL", "JoyboyBrian", "JakeTrock", "allenlinsh", "mathewjhan", "pandyamarut", "artem-osmosis"]'), github.event.pull_request.user.login)
     steps:
       - name: Approve PR if not already approved
         run: |

@@ -1,8 +1,11 @@
 name: Auto Label PR
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, ready_for_review, converted_to_draft]
+
+permissions:
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -10,7 +13,9 @@ concurrency:
 
 jobs:
   label:
-    if: ${{ !endsWith(github.event.pull_request.user.login, '[bot]') }}
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !endsWith(github.event.pull_request.user.login, '[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

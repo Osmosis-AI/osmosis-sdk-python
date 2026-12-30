@@ -23,11 +23,12 @@ jobs:
           python-version: "3.12"
 
       - name: Verify version and release type
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           VERSION=$(uv run --no-project --python 3.12 python -c 'import re, pathlib; text = pathlib.Path("osmosis_ai/consts.py").read_text(); print(re.search(r"^PACKAGE_VERSION\s*=\s*\"([^\"]+)\"", text, re.MULTILINE).group(1))')
-          TAG="${{ github.event.release.tag_name }}"
-          IS_PRERELEASE="${{ github.event.release.prerelease }}"
-          uv run --no-project --python 3.12 python - "$VERSION" "$TAG" "$IS_PRERELEASE" <<'PY'
+          uv run --no-project --python 3.12 python - "$VERSION" "$RELEASE_TAG" "$RELEASE_PRERELEASE" <<'PY'
           import re
           import sys
 
