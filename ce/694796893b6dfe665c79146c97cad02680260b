@@ -1,0 +1,23 @@
+.github/workflows/publish.yml
+  s_03e3f329e2ef26::t_a783e6599599f1 26-28,31
+.github/workflows/auto-label-pr.yml
+  s_03e3f329e2ef26::t_96ab669442c163 4,7-9,16-18
+.github/workflows/auto-approve.yml
+  s_03e3f329e2ef26::t_266afe00008dae 3-6,20-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "ce694796893b6dfe665c79146c97cad02680260b",
+  "prompts": {},
+  "sessions": {
+    "s_03e3f329e2ef26": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d38592e0dffeg3VW89h5Bicpol",
+        "model": "gemini-4-carbon"
+      },
+      "human_author": "Jacob Trock <jgh@geocrypt.me>"
+    }
+  }
+}
