@@ -21,6 +21,9 @@ AGENT_LOGS_DIR = Path("/logs/agent")
 VERIFIER_LOGS_DIR = Path("/logs/verifier")
 INPUT_FILENAME = "container_input.json"
 RESULT_FILENAME = "container_result.json"
+# Extra numeric key in the verifier's reward.json that carries the grader's
+# ``remove_sample`` flag back to the backend; Harbor accepts extra keys.
+REMOVE_SAMPLE_REWARD_KEY = "remove_sample"
 
 
 class ContainerInput(BaseModel):
@@ -64,6 +67,9 @@ class ContainerResult(BaseModel):
         path.write_text(self.model_dump_json())
 
 
-def write_reward(reward: float) -> None:
+def write_reward(reward: float, *, remove_sample: bool = False) -> None:
+    rewards: dict[str, float] = {"reward": reward}
+    if remove_sample:
+        rewards[REMOVE_SAMPLE_REWARD_KEY] = 1
     VERIFIER_LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    (VERIFIER_LOGS_DIR / "reward.json").write_text(json.dumps({"reward": reward}))
+    (VERIFIER_LOGS_DIR / "reward.json").write_text(json.dumps(rewards))

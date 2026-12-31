@@ -109,7 +109,11 @@ from osmosis_ai.rollout.backend.harbor.trial_limit import (
     TrialLimit,
     resolve_trial_limit,
 )
-from osmosis_ai.rollout.container.files import ContainerInput, ContainerResult
+from osmosis_ai.rollout.container.files import (
+    REMOVE_SAMPLE_REWARD_KEY,
+    ContainerInput,
+    ContainerResult,
+)
 from osmosis_ai.rollout.container.trajectories import messages_from_trajectory
 from osmosis_ai.rollout.context import get_rollout_context
 from osmosis_ai.rollout.types import (
@@ -1664,6 +1668,9 @@ class HarborBackend(ExecutionBackend):
                 # the archive_trial() call in the caller's else branch.
                 if sample is not None and reward is not None:
                     sample.reward = float(reward)
+                if sample is not None and rewards.get(REMOVE_SAMPLE_REWARD_KEY):
+                    # The SDK grader removed the sample inside the container.
+                    sample.remove_sample = True
                 validate_sample_has_reward(sample)
             except (TypeError, ValueError) as e:
                 logger.warning(
